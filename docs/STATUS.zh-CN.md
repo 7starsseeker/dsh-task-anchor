@@ -2,16 +2,16 @@
 
 > English: [STATUS.md](STATUS.md)
 
-更新：2026-12-16 23:55。这是交接快照，不是设计文档（设计见 [DESIGN.zh-CN.md](DESIGN.zh-CN.md)）。
+更新：2026-12-17 00:08。这是交接快照，不是设计文档（设计见 [DESIGN.zh-CN.md](DESIGN.zh-CN.md)）。
 
-## v0.5.1 工作区改动（2026-12-16，未提交、未发布）
+## v0.5.1 已发布（2026-12-16）
 
-- **当前版本**：`package.json` = `0.5.1`，只是待发布版本号。本轮没有 commit、tag、push 或 publish；`v0.5.0` tag、npm `latest` 与 GitHub release 仍是上一节的发布制品。
-- **移除首次运行提示**：按用户决定删除 `buildFirstRunText()`、`first-run.json` 常量与读写函数、两条首次运行接线测试，以及 `apply()` 中的首次运行检测。全新 store 的第一次启动只渲染正常契约，不要求模型播报，不写 `first-run.json` 或空目录；目录由 `saveSnapshot()` 第一次保存快照时按需创建。旧版遗留的 `first-run.json` 被忽略，不读不扫。`package.json` 仍是唯一版本来源，但运行时既不读它也不硬编码版本号；`index.js` 不再有 `version` 导出。
-- **与 todo 的关系说准确**：同回合到达锚只靠 `progress`，不依赖 todo；跨回合 `## Suspended work`、`Open items:` 与 `turn-stopping` 的默认提醒仍从带开放项的 todo 快照或最近 `todo/write` 派生，不拦截 todo 工具也不写清单。设计取舍见 DESIGN §7.8；README 的 Boundaries（边界）也已写明。
-- **文档同步**：中英 README 的首次启动、版本、测试数与纯提示措辞已更新；DESIGN 增补 §7.8 并校正“pure prompt text”的表述；两份 CHANGELOG 新增 `0.5.1 — 2026-12-16` 净变化（0.5.0 的 `First-run` 条目保留为历史）；AGENTS 改为运行时不再读取/硬编码版本号、测试 48；RELEASING 期望测试数改为 48。公开文档隐私复查：不含私聊原文、会话 UUID、本机路径或用户名。
-- **离线验证（最终检查）**：`node --check` 逐份检查 `lib/index.js`、`lib/policy.js`、`lib/store.js` 全部通过；`node --test` → **tests 48 / pass 48 / fail 0**；`git diff --check` 无输出。测试变化：删掉两条首次提示文案策略测试、两条首次运行接线测试（含旧运行时版本检查）共 4 条，新增一条“全新 store 只渲染正常契约、不创建 store 目录”接线测试，净减 3 条至 48。
-- **未做 / 下一步**：v0.5.1 尚未在 DSH 下重启 live 验证（当前运行进程加载的是改动前的 v0.5.0 代码）；未再次 `npm pack` 或发版。要生效需重启 DSH；要发布，先得到用户明确指示，再按 [RELEASING.zh-CN.md](../RELEASING.zh-CN.md) 验证全新 store 首启无 `First run` 段、提交、打 `v0.5.1` tag 并发布。
+- **发布前复核**：独立复核未发现阻断性的代码、生命周期、契约或隐私缺陷，指出的三处文档不一致均已修正。最终离线检查：`node --check` 逐份检查 `lib/index.js`、`lib/policy.js`、`lib/store.js` 全部通过；`node --test` → **tests 48 / pass 48 / fail 0**；`git diff --check` 退出码 0。`npm pack --dry-run --json` 确认只含 13 个预期文件（不含测试或文档）。公开文档检查未发现私聊原文、会话 UUID、本机路径或用户名，也无 `0.6.0` 旧引用残留。
+- **本次发布的变化**：删除 `buildFirstRunText()`、`first-run.json` 常量与读写函数、`apply()` 中的首次运行检测，以及仅为首启提示存在的运行时 `package.json` manifest 导入与版本导出。全新 store 第一次启动只渲染正常契约，不写标记也不建空目录；store 目录由第一次保存快照时按需创建。旧版遗留的 `first-run.json` 被忽略。运行时既不读取也不硬编码版本号。策略规则、配置键与依赖均未变化。
+- **发布结果**：`release: v0.5.1` 提交 `4625d72`（完整 `4625d72662fccf8e5c84ff2fd960aefd7a047f82`）已推送到 `master`；tag `v0.5.1` 已推送并指向同一提交。GitHub Actions 自测 [49840266600](https://github.com/7starsseeker/dsh-task-anchor/actions/runs/49840266600)（`test (22.15)` 与 `test (24)`）成功；发布工作流 [49840286396](https://github.com/7starsseeker/dsh-task-anchor/actions/runs/49840286396) 成功，48/48 测试通过，以 npm trusted publishing 发布并带 provenance（[透明日志](https://search.sigstore.dev/?logIndex=4438326593)）。npm 注册表确认 `dsh-task-anchor@0.5.1` 已可见且 `dist-tags.latest = 0.5.1`；tarball 为 `https://registry.npmjs.org/dsh-task-anchor/-/dsh-task-anchor-0.5.1.tgz`，完整性 `sha512-/fXG0rBT5UHt/TMgbDnijCHTAzrJMYjhvoVfiVX2a2TbYGfppQUTLNkS/v9PRR5noG0Fvz8GV5Rx5NJqdabUHQ==`，shasum `efc97ccdca8e73f06c08acb4a7db4ba8f59dd2c3`（两者均与发布前 dry-run 一致）。[npm provenance 证明](https://registry.npmjs.org/-/npm/v1/attestations/dsh-task-anchor@0.5.1) 已存在，predicate 为 `https://slsa.dev/provenance/v1`。[GitHub Release](https://github.com/7starsseeker/dsh-task-anchor/releases/tag/v0.5.1) 创建于 2026-12-16T16:07:24Z（非草稿、非预发布），说明包含 0.5.1 净变更与最终 `node --test` 的原始输出。
+- **已发布 tarball 冒烟**：在全新临时目录中从注册表安装 `dsh-task-anchor@0.5.1` 成功，无运行时依赖。公开导出恰为 `apply`、`inject`、`name`（无 `version`）；`apply()` 在 fake Cordis 上下文上注册了 1 个契约段与 `session/event`、`agent/pre-step`、`agent/turn-stopping` 钩子。在全新 `DSH_HOME` 下，段文本与源码 `buildContractText()` 完全相等（6,254 字符），不含首次运行字样，store 目录未创建。安装包顶层为预期的 11 项（不含测试或文档）；临时目录已删除。
+- **未做 live 验证**：未为 v0.5.1 另起隔离的 scratch DSH 重启。当前运行中的 DSH 进程在重启前仍加载改动前的 v0.5.0 代码。运行时行为由离线 fake-host 测试与 Node 22.15 / 24 CI 覆盖，尚未做改动后的 live 插话验证。
+- **操作决定**：用户已授权本次发布。本回执另随一次文档提交落盘；`v0.5.1` tag 与 npm 制品仍是发布提交 `4625d72`。
 
 ## v0.5.0 已发布（2026-12-16）
 
