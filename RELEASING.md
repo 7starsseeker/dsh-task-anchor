@@ -20,17 +20,19 @@ For maintainers. Three rules first:
 
 ```bash
 node --check lib/index.js && node --check lib/policy.js && node --check lib/store.js
-node --test          # expect: 52 tests, 0 failures
+node --test          # expect: 51 tests, 0 failures
 npm pack --dry-run          # read it: no tests, no scratch scripts, no local files
 ```
 
-`npm pack --dry-run` must list exactly `lib/`, `cordis.patch.yml`, the four docs, `LICENSE`, `NOTICE`, and `package.json`.
+`npm pack --dry-run` must list exactly `lib/`, `cordis.patch.yml`, the six packaged Markdown docs (`README`, `CHANGELOG`, `RELEASING`, each in English and `zh-CN`), `LICENSE`, `NOTICE`, and `package.json`. Maintainer and status docs under `docs/` are not shipped in the tarball.
 
 ## 3. Docs
 
+- Keep every bilingual pair in sync in the same commit: `README`, `RELEASING`, `CHANGELOG`, `AGENTS`, `docs/DESIGN`, `docs/STATUS`. English is the default file; Chinese uses the `.zh-CN.md` suffix. `LICENSE` and `NOTICE` stay as legal originals.
 - `CHANGELOG.md` + `CHANGELOG.zh-CN.md`: one new section in both, **net changes only** — no iteration history that never shipped. Never update only one.
-- `README.md` + `README.zh-CN.md`: keep the config table and the mechanism list in sync. English is the default file.
-- Bump the test count wherever it appears: `README.md`, `README.zh-CN.md`, `AGENTS.md`, `docs/DESIGN.md`, `docs/STATUS.md`.
+- `README.md` + `README.zh-CN.md`: keep the config table, mechanism list, install/verify steps, and limitations in sync.
+- Bump the test count wherever it appears, including `README.md`, `README.zh-CN.md`, `RELEASING.md`, `RELEASING.zh-CN.md`, `AGENTS.md`, `AGENTS.zh-CN.md`, `docs/DESIGN.md`, `docs/DESIGN.zh-CN.md`, `docs/STATUS.md`, `docs/STATUS.zh-CN.md`.
+- No private session IDs, local absolute paths, or verbatim private chat in public docs; retain event numbers, timing, state shapes, and conclusions as evidence.
 
 ## 4. Commit and tag
 

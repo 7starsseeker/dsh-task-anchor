@@ -20,17 +20,19 @@
 
 ```bash
 node --check lib/index.js && node --check lib/policy.js && node --check lib/store.js
-node --test          # 期望：52 条，0 失败
+node --test          # 期望：51 条，0 失败
 npm pack --dry-run          # 自己读一遍：不能有 tests、临时脚本、本地文件
 ```
 
-`npm pack --dry-run` 的清单应当正好是：`lib/`、`cordis.patch.yml`、四份文档、`LICENSE`、`NOTICE`、`package.json`。
+`npm pack --dry-run` 的清单应当正好是：`lib/`、`cordis.patch.yml`、六份随包 Markdown 文档（`README`、`CHANGELOG`、`RELEASING`，各有英文版与 `zh-CN` 版）、`LICENSE`、`NOTICE`、`package.json`。`docs/` 下的维护者文档与现状文档不进入 tarball。
 
 ## 3. 文档
 
+- 每一对双语文档必须在同一提交一起更新：`README`、`RELEASING`、`CHANGELOG`、`AGENTS`、`docs/DESIGN`、`docs/STATUS`。英文是默认文件，中文用 `.zh-CN.md` 后缀；`LICENSE` 与 `NOTICE` 保持法律原文。
 - `CHANGELOG.md` + `CHANGELOG.zh-CN.md`：两边各加一节，**只写净变化** —— 没发布过的迭代历史不写。不许只改一个。
-- `README.md` + `README.zh-CN.md`：配置表与机制列表保持一致；英文版是默认文件。
-- 测试条数出现的地方都要改：`README.md`、`README.zh-CN.md`、`AGENTS.md`、`docs/DESIGN.md`、`docs/STATUS.md`。
+- `README.md` + `README.zh-CN.md`：配置表、机制列表、安装/验证步骤与边界说明保持一致。
+- 测试条数出现的地方都要改：`README.md`、`README.zh-CN.md`、`RELEASING.md`、`RELEASING.zh-CN.md`、`AGENTS.md`、`AGENTS.zh-CN.md`、`docs/DESIGN.md`、`docs/DESIGN.zh-CN.md`、`docs/STATUS.md`、`docs/STATUS.zh-CN.md`。
+- 公开文档不写私人会话 ID、本机绝对路径或真实聊天原文；证据保留事件号、时序、状态形状与结论。
 
 ## 4. 提交并打 tag
 

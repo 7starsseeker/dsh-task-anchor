@@ -463,107 +463,6 @@ test('after the turn ends the same snapshot renders as suspended work', async ()
   assert.doesNotMatch(body, /## Interjection during this turn/)
 })
 
-test('forceStop ends the turn at the interjection and hands it to the next turn', async () => {
-  const { ctx, handlers } = fakeCtx()
-  apply(ctx, { forceStop: true })
-  const { agent, followed } = fakeAgent(turnEvents('接着改。'))
-  const message = userMessage('停一下，先别动这个文件')
-
-  const decision = await handlers.get('agent/pre-step')(
-    { agent, turn: 1, step: 2, messages: [message], signal: new AbortController().signal },
-    async () => ({ kind: 'enter', messages: [message] }),
-  )
-
-  assert.deepEqual(decision, { kind: 'reject' })
-  assert.equal(agent.inbox.nextTurn.length, 1, 'parked before the turn closes')
-  assert.equal(followed.length, 0, 'a wake during the running phase is swallowed by the loop')
-  assert.equal(agent.status, 'idle')
-
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(followed.length, 1)
-  assert.equal(agent.inbox.nextTurn.length, 1, 'the wake must not duplicate the parked message')
-  assert.equal(agent.inbox.nextTurn[0].id, message.id)
-})
-
-test('forceStop leaves the parked message alone when the loop never goes idle', async () => {
-  const { ctx, handlers } = fakeCtx()
-  apply(ctx, { forceStop: true })
-  const { agent, followed } = fakeAgent(turnEvents('接着改。'))
-  agent.status = 'running'
-  const message = userMessage('等会儿再说')
-
-  await handlers.get('agent/pre-step')(
-    { agent, turn: 1, step: 2, messages: [message], signal: new AbortController().signal },
-    async () => ({ kind: 'enter', messages: [message] }),
-  )
-  await new Promise(resolve => setImmediate(resolve))
-
-  assert.equal(followed.length, 0)
-  assert.equal(agent.inbox.nextTurn.length, 1, 'still delivered at the next boundary')
-})
-
-test('forceStop is off unless the config asks for it', async () => {
-  const { ctx, handlers } = fakeCtx()
-  apply(ctx, {})
-  const { agent } = fakeAgent(turnEvents('接着改。'))
-  const message = userMessage('顺手加个日志')
-
-  const decision = await handlers.get('agent/pre-step')(
-    { agent, turn: 1, step: 2, messages: [message], signal: new AbortController().signal },
-    async () => ({ kind: 'enter', messages: [message] }),
-  )
-
-  assert.equal(decision.kind, 'enter')
-  assert.equal(agent.inbox.nextTurn.length, 0)
-})
-
-test('forceStop triage keeps a cancellation inside the turn', async () => {
-  const { ctx, handlers } = fakeCtx()
-  apply(ctx, { forceStop: 'triage' })
-  const { agent, followed } = fakeAgent(turnEvents('接着改。'))
-  const message = userMessage('算了，这个先不做了')
-
-  const decision = await handlers.get('agent/pre-step')(
-    { agent, turn: 1, step: 2, messages: [message], signal: new AbortController().signal },
-    async () => ({ kind: 'enter', messages: [message] }),
-  )
-  await new Promise(resolve => setImmediate(resolve))
-
-  assert.equal(decision.kind, 'enter', 'a cancellation is the model\'s to fold in, not a reason to cut the turn')
-  assert.equal(agent.inbox.nextTurn.length, 0)
-  assert.equal(followed.length, 0)
-})
-
-test('forceStop triage keeps an amendment inside the turn', async () => {
-  const { ctx, handlers } = fakeCtx()
-  apply(ctx, { forceStop: 'triage' })
-  const { agent } = fakeAgent(turnEvents('接着改。'))
-  const message = userMessage('第二段改成英文标题')
-
-  const decision = await handlers.get('agent/pre-step')(
-    { agent, turn: 1, step: 2, messages: [message], signal: new AbortController().signal },
-    async () => ({ kind: 'enter', messages: [message] }),
-  )
-
-  assert.equal(decision.kind, 'enter')
-  assert.equal(agent.inbox.nextTurn.length, 0)
-})
-
-test('forceStop triage still stops for what reads as separate work', async () => {
-  const { ctx, handlers } = fakeCtx()
-  apply(ctx, { forceStop: 'triage' })
-  const { agent } = fakeAgent(turnEvents('接着改。'))
-  const message = userMessage('炸鸡为什么比炸鸭炸鹅多？')
-
-  const decision = await handlers.get('agent/pre-step')(
-    { agent, turn: 1, step: 2, messages: [message], signal: new AbortController().signal },
-    async () => ({ kind: 'enter', messages: [message] }),
-  )
-
-  assert.deepEqual(decision, { kind: 'reject' })
-  assert.equal(agent.inbox.nextTurn.length, 1)
-})
-
 /**
  * Only the plugin's snapshot files. The store directory also holds
  * `first-run.json` (the one-shot options note), which is not a snapshot and
@@ -585,7 +484,9 @@ test('first run states the switches once and leaves a marker', () => {
   const body = sectionText(first.sections[0], undefined)
   assert.match(body, /## First run/)
   assert.match(body, /returnPolicy: auto/)
-  assert.match(body, /forceStop: off/)
+  assert.match(body, /onInterject: triage/)
+  assert.match(body, /storeTtlDays: 7/)
+  assert.doesNotMatch(body, /forceStop/)
   assert.match(body, /cordis\.patch\.yml/)
   assert.equal(existsSync(join(dir, 'first-run.json')), true)
 
@@ -600,4 +501,127 @@ test('first run states the switches once and leaves a marker', () => {
 test('the first-run note takes its version from package.json', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(pkg.version, version)
+})
+
+test('an arrival splice renders the same-turn anchor before pre-step runs', async () => {
+  const dir = join(scratch, 'arrival-same-step')
+  const { ctx, handlers, sections } = fakeCtx()
+  apply(ctx, { storeDir: dir })
+  const events = [
+    ev('turn/start', { turn: 1 }),
+    ev('user/message', { message: userMessage('整理发布说明') }),
+    ev('step/start', { turn: 1, step: 1 }),
+    ev('assistant/message', { content: [{ type: 'text', text: '正在核对发布说明里的版本号' }] }),
+  ]
+  const { agent } = bareAgent('session-arrival', events)
+  const message = userMessage('顺便把测试也补齐')
+  const splice = ev('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [message] })
+  events.push(splice)
+
+  handlers.get('session/event')(agent.session, splice)
+  const body = sectionText(sections[0], agent)
+  assert.match(body, /## Interjection during this turn/)
+  assert.match(body, /顺便把测试也补齐/)
+  assert.match(body, /正在核对发布说明里的版本号/)
+  assert.match(body, /Messages? that interrupted it/)
+  assert.equal(snapshots(dir).length, 1, 'the snapshot is on disk before pre-step')
+
+  // Claiming the same message must not append it a second time.
+  const decision = await handlers.get('agent/pre-step')(
+    { agent, turn: 1, step: 2, messages: [message], signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [message] }),
+  )
+  assert.deepEqual(decision, { kind: 'enter', messages: [message] })
+  const saved = JSON.parse(readFileSync(join(dir, snapshotFileName('session-arrival')), 'utf8'))
+  assert.equal(saved.interjections.length, 1)
+})
+
+test('later interjections append in order without rewriting the frozen work', () => {
+  const dir = join(scratch, 'arrival-multi')
+  const { ctx, handlers, sections } = fakeCtx()
+  apply(ctx, { storeDir: dir })
+  const events = [
+    ev('turn/start', { turn: 1 }),
+    ev('todo/write', { todos: [{ content: '写发布说明', status: 'in_progress' }] }),
+    ev('assistant/message', { content: [{ type: 'text', text: '正在核对发布说明' }] }),
+  ]
+  const { agent } = bareAgent('session-multi', events)
+  const first = userMessage('第一条：补测试')
+  const s1 = ev('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [first] })
+  events.push(s1)
+  handlers.get('session/event')(agent.session, s1)
+
+  // The model answers the first interjection and rewrites its todo list without
+  // marking the in-flight item completed; the frozen work must survive that.
+  events.push(ev('assistant/message', { content: [{ type: 'text', text: '已收到补充信息：会把测试补齐。' }] }))
+  events.push(ev('todo/write', { todos: [{ content: '调整后的发布计划', status: 'in_progress' }] }))
+  const second = userMessage('第二条：顺便回答一个问题')
+  const s2 = ev('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [second] })
+  events.push(s2)
+  handlers.get('session/event')(agent.session, s2)
+
+  const body = sectionText(sections[0], agent)
+  assert.match(body, /- 写发布说明/)
+  assert.match(body, /Work in flight when the message arrived: "正在核对发布说明"/)
+  assert.doesNotMatch(body, /会把测试补齐/)
+  assert.match(body, /Messages that interrupted it, oldest first:/)
+  assert.ok(body.indexOf('第一条：补测试') < body.indexOf('第二条：顺便回答一个问题'))
+  assert.match(body, /"第一条：补测试" \(session event #\d+\)/)
+  assert.match(body, /"第二条：顺便回答一个问题" \(session event #\d+\)/)
+  assert.doesNotMatch(body, /## Suspended work/)
+})
+
+test('a progress-only anchor settles at the turn boundary and does not leak', async () => {
+  const dir = join(scratch, 'arrival-settle')
+  const { ctx, handlers, sections } = fakeCtx()
+  apply(ctx, { storeDir: dir })
+  const events = [
+    ev('turn/start', { turn: 1 }),
+    ev('user/message', { message: userMessage('修一下发布脚本') }),
+  ]
+  const { agent } = bareAgent('session-settle', events)
+  const message = userMessage('顺便补一条日志')
+  const splice = ev('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [message] })
+  events.push(splice)
+  handlers.get('session/event')(agent.session, splice)
+  assert.match(sectionText(sections[0], agent), /## Interjection during this turn/)
+
+  const decision = await handlers.get('agent/pre-step')(
+    { agent, turn: 1, step: 2, messages: [message], signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [message] }),
+  )
+  assert.equal(decision.kind, 'enter')
+  events.push(ev('assistant/message', { content: [{ type: 'text', text: '已收到补充信息：会补日志并继续。' }] }))
+  events.push(ev('turn/end', { turn: 1 }))
+  await handlers.get('agent/turn-stopping')({ agent, turn: 1, signal: new AbortController().signal })
+
+  const body = sectionText(sections[0], agent)
+  assert.doesNotMatch(body, /## Interjection during this turn/)
+  assert.doesNotMatch(body, /## Suspended work/)
+  assert.equal(snapshots(dir).length, 0)
+  events.push(ev('turn/start', { turn: 2 }))
+  assert.doesNotMatch(sectionText(sections[0], agent), /## Suspended work/)
+})
+
+test('legacy forceStop config can no longer reject or repark a message', async () => {
+  for (const legacy of ['always', 'triage', true]) {
+    const dir = join(scratch, `legacy-force-stop-${String(legacy)}`)
+    const { ctx, handlers } = fakeCtx()
+    apply(ctx, { storeDir: dir, forceStop: legacy })
+    const events = [
+      ev('turn/start', { turn: 1 }),
+      ev('todo/write', { todos: [{ content: '写报告', status: 'in_progress' }] }),
+    ]
+    const { agent, followed } = bareAgent(`session-legacy-${String(legacy)}`, events)
+    const message = userMessage('停一下，先别动这个文件')
+    const decision = await handlers.get('agent/pre-step')(
+      { agent, turn: 1, step: 2, messages: [message], signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: [message] }),
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    assert.deepEqual(decision, { kind: 'enter', messages: [message] })
+    assert.equal(agent.inbox.nextTurn.length, 0)
+    assert.equal(followed.length, 0)
+  }
 })

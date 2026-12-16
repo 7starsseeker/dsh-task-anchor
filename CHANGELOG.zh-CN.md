@@ -2,6 +2,30 @@
 
 只记**两次公开发布之间**的净变化。开发过程中没发布过的中间版本不列。
 
+## 0.5.0 — 2026-12-16
+
+**同一步可见的插话锚**
+
+- 用户插话进入下一步队列（`agent/inbox/spliced`）时就写快照，所以认领插话的那一步已经能渲染 `## Interjection during this turn`。`agent/pre-step` 保留为兜底，不会重复追加 splice 钩子已记录的一批 claimed 消息。
+- 锚不再依赖 todo 清单。快照 v4 存未完成 todo `items`（可为空）和 `progress`（本回合最后一条非空 assistant 文本，没有时退回开场用户文本，截 240 字）。改写或删除 todo 不再立即忘掉锚：同回合渲染保留到达时的基线，只剔除显式 `completed` 的项；结算推迟到 `turn-stopping`。无 todo 的快照只覆盖被插话的这一回合；仍有开放 todo 项的快照跨回合继续显示为 `## Suspended work`。
+- 快照形状为 `{version: 4, session, turn, seq, at, interjection, interjections, items, progress, stoppedAt}`。v3 文件读成只含一条插话的 v4；v2 及更早版本忽略。
+
+**提示契约**
+
+- 插话确认格式（如 `已收到补充信息：…`）只在同一步含有同回合插话块时使用；开启新回合的普通消息正常直接回答。
+- 补充并修正分流规则：重复指令先简短提示「你这条指令重复了，我继续处理当前任务」再继续；新增约束或修正先确认、更新受影响的项再继续；提问或闲聊先回答，再在同一回合回到原任务。默认继续；只有明确要求打断／取消／改目标，或继续会与新消息冲突、造成不安全或白费的改动时才提前停下。
+- 同回合锚列出到达时的工作、打断它的插话原文及 session 事件号（可用 `session_event_read` 回读），以及适用的处理读法。
+
+**同一回合的多条插话**
+
+- `interjections: [{seq, text}]` 按到达顺序保留每条插话；`interjection` 仍是最新原文的兼容字段，首次的 `progress`/`items` 基线保持冻结。
+- 契约与锚补上仲裁规则：后到的冲突指令覆盖较早的指令；修正或约束更新目标项；独立请求不会因新消息到达而被丢掉；取消会连带丢弃依赖它的过期工作；处理完所有仍有效的请求后，除非最新指令已停止或替换原任务，否则恢复被搁置的工作。
+- 单条插话沿用 `Message that interrupted it: "…" (session event #seq)`；多条渲染为 `Messages that interrupted it, oldest first:`，每条一行并带各自事件号。
+
+**移除——硬停**：实验性开关 `forceStop`（`off` / `always` / `triage`）及其关键词表 `cancelPatterns` / `amendPatterns` 已整套删除。在模型读到插话前就硬停回合，等于插件替用户做决定，还会把补充或修正变成被打断的回合，因此不保留为可选功能。旧配置键仍可传入但会被忽略。机制保持纯提示文本：不做插话性质的结构化分类，也不上 `tools/pre-execute` 强制门槛。既有键的默认值不变（`onInterject: triage`、`returnPolicy: auto`），未新增配置键。
+
+**测试**：51 条（`node --test`），覆盖同回合 splice 锚、无 todo 快照的回合结算、多条插话有序历史，以及旧 `forceStop` 配置被忽略。离线探针验证 splice 路径、无 todo 快照、回合边界结算与多条插话有序历史；真实 DSH 会话验证同回合锚与多插话有序列表。
+
 ## 0.4.1 — 2026-11-15
 
 **首次运行提示**

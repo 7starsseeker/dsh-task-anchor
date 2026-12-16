@@ -2,6 +2,30 @@
 
 Net changes between **public releases**. Internal iterations that never shipped are not listed.
 
+## 0.5.0 — 2026-12-16
+
+**Same-step interjection anchor**
+
+- On a user interjection queued for the next step (`agent/inbox/spliced`), the snapshot is written when the message arrives, so the step that claims it already renders `## Interjection during this turn`. `agent/pre-step` remains as fallback and does not duplicate a claimed batch the splice hook already recorded.
+- An anchor no longer depends on a todo list. Snapshot v4 stores unfinished todo `items` (may be empty) and `progress`, the turn's latest non-empty assistant text (falling back to the turn opener, clipped to 240 chars). Rewriting or removing todos no longer forgets the anchor immediately: same-turn rendering keeps the arrival baseline and only drops explicit `completed` items; settlement happens at `turn-stopping`. Todo-less snapshots cover only the interrupted turn; snapshots with open todo items continue as `## Suspended work`.
+- Snapshot shape is `{version: 4, session, turn, seq, at, interjection, interjections, items, progress, stoppedAt}`. v3 files are read as a one-entry v4 record; v2 and older are ignored.
+
+**Prompt contract**
+
+- The interjection acknowledgement wording (e.g. `已收到补充信息：…`) applies only when the same step contains the same-turn interjection block; a normal message opening a new turn gets a normal direct reply.
+- Handling of supplementary and corrective messages: for a duplicate instruction, briefly say it repeats the instruction already in progress and continue; for an added constraint or correction, acknowledge it first, update the affected items, then continue; for a question or aside, answer it first and return to the original task in the same turn. Default is to continue; stop early only on an explicit interrupt/cancel/change of goal, or when continuing would conflict with the new message or cause an unsafe or wasted change.
+- The same-turn anchor lists the work in flight, the interrupting message(s) with their session event numbers (for `session_event_read`), and the applicable readings.
+
+**Multiple interjections in one turn**
+
+- `interjections: [{seq, text}]` keeps every interjection in arrival order; `interjection` remains the latest-message compatibility field, and the first `progress`/`items` baseline stays frozen.
+- Contract and anchor add arbitration: a later conflicting instruction overrides an earlier one; corrections and constraints update their target item; independent requests are not dropped when a newer one arrives; cancellation also drops stale dependent work; after all still-valid requests are handled, resume the parked task unless the latest instruction stopped or replaced it.
+- One interjection keeps `Message that interrupted it: "…" (session event #seq)`. Several render `Messages that interrupted it, oldest first:` with one line per message and its own event number.
+
+**Removed — hard stop**: the experimental `forceStop` switch (`off` / `always` / `triage`) and its keyword lists `cancelPatterns` / `amendPatterns` were removed outright. Hard-stopping a turn before the model could read the interjection made the plugin decide for the user and turned supplements or corrections into interrupted turns, so keeping it as an optional feature was rejected. Legacy config keys are accepted but ignored. The mechanism stays pure prompt text: no structured classification of interjection intent and no `tools/pre-execute` gate. Defaults for the existing keys are unchanged (`onInterject: triage`, `returnPolicy: auto`); no config keys were added.
+
+**Tests**: 51 (`node --test`), covering the same-turn splice anchor, todo-less snapshot settlement, ordered multi-interjection history, and legacy `forceStop` configuration being ignored. Offline probes verify the splice path, todo-less snapshots, turn-boundary settlement, and ordered multi-interjection history; live DSH sessions verify same-turn anchors and ordered multi-interjection lists.
+
 ## 0.4.1 — 2026-11-15
 
 **First-run note**

@@ -1,181 +1,184 @@
-# 设计说明：为什么是「契约 + 守卫」而不是改 core
+# Design notes: why "contract + guard" rather than changing core
 
-## 1. 数据流（DSH 0.1.2-alpha.1 的真实顺序；0.2.2-rc.3 行号见下）
+> 中文版：[DESIGN.zh-CN.md](DESIGN.zh-CN.md)
+
+## 1. Data flow (the actual order in DSH 0.1.2-alpha.1; line numbers below are from 0.2.2-rc.3)
 
 ```
-用户忙时输入
+User input while busy
    └─ controller prompt()                              packages/api/session-controller/src/commands.ts:283
         ├─ mode=steer → agent.steer(msg)               core/agent-loop/src/agent.ts:133
         │    └─ inbox.splice('next-step', …)           core/agent/src/inbox.ts:86
         └─ mode=queue → agent.followup(msg)
              └─ inbox.splice('next-turn', …)
 
-step 边界
+step boundary
    ├─ inbox.claim(target, turn)                        inbox.ts:71
-   │    = 全部 next-step + (target==='next-turn' ? 1 条 next-turn)
-   ├─ systemPrompt.assemble(assembleContextFor(agent)) agent.ts:237   ← 契约 section 在这里展开
-   ├─ agent/pre-step waterfall                        agent.ts:238   ← 本插件只读观察
-   ├─ session.append('user/message', msg)             agent.ts:289   ← claim 到的每条都落盘
+   │    = all next-step + (target==='next-turn' ? 1 next-turn)
+   ├─ systemPrompt.assemble(assembleContextFor(agent)) agent.ts:237   ← the contract section is expanded here
+   ├─ agent/pre-step waterfall                        agent.ts:238   ← this plugin only observes, read-only
+   ├─ session.append('user/message', msg)             agent.ts:289   ← every claimed message is persisted
    └─ step(assembly, …)
 
-turn 边界
-   └─ 若 turnEnds && inbox.nextStep.length === 0 → agent/turn-stopping   agent.ts:302-306
-        └─ 本插件：条件满足则 agent.steer(notice) —— 机器重读 inbox，再走一步
+turn boundary
+   └─ if turnEnds && inbox.nextStep.length === 0 → agent/turn-stopping   agent.ts:302-306
+        └─ this plugin: if the conditions hold, agent.steer(notice) — the machine re-reads inbox and takes another step
 ```
 
-两条关键不变量：
+Two key invariants:
 
-1. **没有「只进请求、不进日志」的通道。** pre-step 返回的 `messages` 会在 `agent.ts:289` 逐条 `session.append`；`assembly` 与它们分离，但它只是 system prompt。所以「在插话旁边贴一个临时说明」在插件层做不到，只能进持久转录——这正是契约放 system prompt（每次请求动态展开、不落盘）的原因。
-2. **pre-step 的 `decision.messages` 是替换整个批次。** 监听器必须 `await next()` 后**追加**，返回自己的数组会把用户消息吞掉（这是水坝式 middleware 的通用坑，与具体插件无关）。
+1. **There is no channel that enters the request without entering the log.** The `messages` returned by pre-step are appended one by one via `session.append` at `agent.ts:289`; `assembly` is separate from them, but it is only the system prompt. So attaching a temporary note next to an interjection is impossible at the plugin layer: it could only go into the persistent transcript — which is exactly why the contract lives in the system prompt (expanded dynamically on every request, never persisted).
+2. **The pre-step `decision.messages` replaces the whole batch.** A listener must **append** after `await next()`; returning its own array swallows the user messages (the common pitfall of dam-style middleware, independent of the particular plugin).
 
-## 2. 为什么不做关系判定
+## 2. Why we do not classify the relationship
 
-插话与任务的关系（补充约束 / 修正当前步 / 追问 / 新任务 / 改目标）**不是可自动判定的量**：
+The relationship between an interjection and the task (added constraint / correction of the current step / follow-up question / new task / changed goal) **cannot be determined automatically**:
 
-- 文本上「顺便把 A 也改了」既可能是补充约束，也可能是新任务；
-- 一旦判错方向，代价不对称：把「停，方向错了」判成「补充约束」会继续做错事。
+- On its face, "also change A while you're at it" may be an added constraint or a new task;
+- Once the direction is misjudged, the cost is asymmetric: classifying "stop, wrong direction" as an "added constraint" keeps the model doing the wrong thing.
 
-所以分层：
+So the responsibilities are layered:
 
-| 层 | 谁负责 | 本插件的角色 |
+| Layer | Owner | This plugin's role |
 | --- | --- | --- |
-| 关系判断 | 模型（契约给出分类清单与默认倾向） | 提供判据，不代替判断 |
-| 机械兜底 | 插件（有没有留下未完成的 todo） | 只做这一件事 |
-| 用户纠正 | todo 清单 + 下一轮对话 | 提供可见的「还剩下什么」 |
+| Relationship judgement | The model (the contract supplies a taxonomy and default leanings) | Supplies criteria; does not replace judgement |
+| Mechanical backstop | The plugin (were unfinished todos left behind?) | Does only this |
+| User correction | The todo list + the next turn of the conversation | Makes "what remains" visible |
 
-## 3. 为什么守卫放在 turn-stopping
+## 3. Why the guard sits at turn-stopping
 
-候选扩展点对比：
+Comparison of candidate extension points:
 
-| 扩展点 | 能做 | 为什么没选 |
+| Extension point | What it can do | Why it was not chosen |
 | --- | --- | --- |
-| `agent/pre-step` 注入 | 把说明和插话同批送进模型 | 落盘为持久 user 消息，污染转录；且每步都要判断，成本高 |
-| `systemPrompt.section` | 每次请求动态展开、不落盘 | 选它承载契约；但它是静态规则，无法对「这一回合失败了」作出反应 |
-| `agent/turn-stopping` | 回合即将关闭、模型不欠响应时介入 | **选它做兜底**：只有真正「要结束了但活没干完」才付出一次额外模型请求 |
-| 改 `surface.ts` | 给插话加渲染层身份 | 违反 2026-07-20 的刻意决策（逐字投影）；需要新 Agent Note + meta renderer |
+| `agent/pre-step` injection | Deliver the note and the interjection to the model in the same batch | Persisted as a durable user message, polluting the transcript; also requires a decision on every step, which is costly |
+| `systemPrompt.section` | Expanded dynamically on each request, not persisted | Chosen to carry the contract; but it is a static rule and cannot react to "this turn failed" |
+| `agent/turn-stopping` | Intervenes when the turn is about to close and the model owes no response | **Chosen as the backstop**: pays one extra model request only when it is genuinely the case that "the turn is ending but the work is not done" |
+| Modify `surface.ts` | Give interjections a render-layer identity | Violates the deliberate 2026-07-20 decision (verbatim projection); requires a new Agent Note + meta renderer |
 
-turn-stopping 的语义是「模型不欠响应」，监听器 `steer()` 会让机器重读 inbox 再走一步（`docs/subsystems/core.md:1054`）。因此它的代价是**一次额外请求**，只在失败路径上付。
+The semantics of turn-stopping are "the model owes no response", so a listener's `steer()` makes the machine re-read the inbox and take another step (`docs/subsystems/core.md:1054`). Its cost is therefore **one extra request**, paid only on the failure path.
 
-## 4. 判据与阈值
+## 4. Criteria and thresholds
 
-- 插话判定：`step > 1` 且批次含 `source.kind === 'user'`。`claim()` 的顺序决定了 step 1 的批次可能是 `[steering, opener]`，无法区分，故放过（已知边界）。
-- 任务锚：最近一次 `todo/write` 的 `pending`/`in_progress` 项；`maxStaleTurns` 之外的清单视为过期。todo 投影在 `turn/start` 清空的是 UI/wire 投影，日志仍在（`packages/todo/tool-todo/src/index.ts:140-143`）。
-- 不催的情形：末句是提问（`?`/`？` 结尾）、本回合已催、会话配额用尽、信号已 abort。
-- notice 的 `source.kind` 是 `plugin:task-anchor`：format v4 拒收 `{kind:'plugin', plugin:'<id>'}`（写得进去、读不回来），生产者必须用自己的 kind。
+- Interjection detection: `step > 1` and the batch contains a message with `source.kind === 'user'`. The order used by `claim()` means the step-1 batch may be `[steering, opener]`; the two cannot be told apart, so this case is let through (a known boundary).
+- Task anchor: the `pending`/`in_progress` items of the latest `todo/write`; a list older than `maxStaleTurns` is treated as stale. What the todo projection clears at `turn/start` is the UI/wire projection; the log entries remain (`packages/todo/tool-todo/src/index.ts:140-143`).
+- Cases where no nudge is sent: the final sentence is a question (ends with `?` or `？`), this turn was already nudged, the session quota is exhausted, or the signal is already aborted.
+- The notice's `source.kind` is `plugin:task-anchor`: format v4 rejects `{kind:'plugin', plugin:'<id>'}` (it can be written but not read back), so a producer must use its own kind.
 
-## 5. 失败模式
+## 5. Failure modes
 
-| 失败 | 表现 | 处理 |
+| Failure | Symptom | Handling |
 | --- | --- | --- |
-| 没有 todo | 守卫不触发 | 契约里要求「用 todo 记录计划」；这是诚实的能力边界 |
-| 模型把「催」当成新任务 | 又多写一段总结 | notice 明确写「finish or state what remains」，并只列未完成项 |
-| 与 loop-continue 同 turn 双 steer | 两次额外请求 | 每 turn 一次上限；文档建议二选一 |
-| section 重复注册 | `systemPrompt.section` 重名抛错 | 注册走 `ctx.effect`，dispose 时一并撤销 |
+| No todo list | The guard does not fire | The contract requires "recording the plan in a todo list"; this is an honest capability boundary |
+| The model treats the nudge as a new task | Writes yet another summary | The notice explicitly says "finish or state what remains" and lists only unfinished items |
+| Double steer in the same turn with loop-continue | Two extra requests | At most one per turn here; the documentation recommends choosing one of the two |
+| Duplicate section registration | `systemPrompt.section` throws on a duplicate name | Registration goes through `ctx.effect`, so it is also revoked on dispose |
 
-## 6. 验证策略
+## 6. Verification strategy
 
-- 52 条单测：23 条策略（分类、截断、过期、提问判定、默认值、锚点渲染、锚点里的转录事件号、同回合/跨回合两种锚点措辞、`Open items` 行、取消后不复述、授权后必须回报、`wait`/`auto` 两种收尾措辞、插话三分类、当前回合推导、首次运行提示）、28 条接线（section 注册、steer 时机、单 turn 去重、abort、自产 notice 不误判、落盘/重读/取消/久置不倒、同回合与跨回合两种渲染、`Open items` 三种形态、孤儿清扫、首次运行的渲染与标记、`PLUGIN_VERSION` 与 `package.json` 一致、`forceStop` 的六条：停并交棒 / 没 idle 就留在队列 / 默认关 / triage 放过取消 / triage 放过补充 / triage 仍停无关话题）+ 1 条 store（只删别的会话的陈旧快照）。全部不需要启动 harness。
-- 端到端手测脚本见 README「验证」；日志关键字 `task-anchor: steered a reminder`。
-- 不写「假装通过」的集成测试：真实 turn-stopping 需要模型产出，成本高且不稳定；改为日志可观察 + 单测覆盖判定。
+- 51 unit tests: 24 policy tests (clipping, staleness, question detection, defaults and ignoring the legacy `forceStop`/`cancelPatterns`/`amendPatterns` keys, anchor rendering, transcript event numbers in the anchor, both same-turn and cross-turn anchor wordings, an anchor with no todos and only `progress`, `oldest-first` rendering for multiple interjections, the `Open items` line, no re-narration after cancellation, reporting back after approval, the two turn-closing wordings for `wait`/`auto`, current-turn derivation, the first-run notice, and the interjection-acknowledgement Scope) + 26 wiring tests (section registration, steer timing, single-turn deduplication, abort, its own notice not misdetected, persistence / re-reading / cancellation / surviving quiet turns, same-turn and cross-turn rendering, the three forms of `Open items`, orphan sweeping, first-run rendering and marker, `PLUGIN_VERSION` matching `package.json`, a same-turn splice rendering on arrival without duplication by pre-step, a second same-turn interjection not overwriting the frozen baseline, a todo-less snapshot cleared at `turn-stopping` and not leaking into the next turn, and legacy `forceStop` config unable to reject or re-post messages) + 1 store test (only stale snapshots of other sessions are deleted). None of them require starting the harness.
+- See README "Verify" for the manual end-to-end script; log key: `task-anchor: steered a reminder`.
+- No integration tests that "pretend to pass": real turn-stopping requires model output, which is expensive and unstable; instead, the decision is observable in logs and covered by unit tests.
 
-## 7. 挂起计划：为什么只落盘一次
+## 7. Suspended plans: written on arrival, settled at the turn boundary
 
-插话把任务打断后，**「这活是挂起还是取消」不是插件能算的量**——只有模型知道用户想继续还是想放弃。所以插件不判语义，只认 todo 的痕迹：
+The old version (= 0.4.1) recognized only the todo traces present at the moment of `agent/pre-step`, and treated "a suspended item is not in the latest `todo/write`" as an immediate cancellation. Real sessions from 2026-12-16 (see §9; session identifiers have been anonymized) showed that this criterion fails silently on long-session samples: the model may never write a todo list at all, or may rewrite the list in the very next step after an interjection. The new behavior is as follows:
 
-| 模型的动作 | 插件看到的事实 | 结果 |
-| --- | --- | --- |
-| 把清单里那一项删掉 | 挂起项不在最近 `todo/write` 里 | 视为取消，删快照 |
-| 改写那一项（加约束） | 内容变了 ⇒ 原项不再出现 | 视为取消（改写即换新条目），快照删；新条目属于当前计划 |
-| 保留原项 + 新任务入清单 | 挂起项仍在未完成集合里 | 视为挂起，快照保留，只渲染挂起项 |
+1. **Written on arrival; the baseline is frozen at first arrival**: when `session/event` receives `agent/inbox/spliced` (`target === 'next-step'` and `inserted` contains `source.kind === 'user'`), if `activeTurnOf(events) > 0`, a snapshot is built immediately from the log as it stands. The splice occurs while the previous step's tools are still running, before the next step's prompt assembly ⇒ the step that claims the interjection can already render `## Interjection during this turn`. **Subsequent interjections in the same turn are appended in arrival order to the `interjections: [{seq, text}]` history (the single-value `interjection` stays as a compatibility field holding the latest raw text, and earlier records are no longer dropped), with `seq` / `at` / `stoppedAt` updated in sync; the first `progress` and `items` are not rewritten** — the model's text answering the previous interjection is not the interrupted work. `remember()` at `agent/pre-step` stays as a fallback: if it is the same turn and seq is not earlier than that turn's start, reuse the arrival snapshot (skip if the claimed batch was already recorded by the splice; otherwise append one via the fallback); otherwise rebuild.
+2. **No longer dependent on todos**: `items` is still the unfinished items from the latest `todo/write` (it may be an empty array); separately store `progress = clip(inflightText(events, turn), 240)` — the last non-empty assistant text in this turn, falling back to the `user/message` text that opens this turn when there is none. A snapshot is skipped only when both `items` and `progress` are empty. Snapshot shape: `{version: 4, session, turn, seq, at, interjection, interjections, items, progress, stoppedAt}`; v3 files are read compatibly at load time as v4 with a single `interjections` entry (no on-disk migration); v2 and earlier are ignored by version and not migrated.
+3. **Rewriting is not immediate cancellation**: same-turn rendering keeps the items as they were on arrival (filtering out only items explicitly marked `completed` in the latest list) and always includes `Work in flight when the message arrived`; only across turns does it take `items ∩ current unfinished items`. If the model rewrites or deletes the original items, the snapshot remains for the same turn and is settled at the turn boundary when `turn-stopping` fires:
 
-快照里存的是**插话那一刻未完成的条目本身**（`items`），不是「清单后来长什么样」。渲染时取 `items ∩ 当前未完成项`：后来新增的任务不会被误标成「被挂起」，被删掉的项也会立刻消失。代价是「改写一项」等价于取消旧项——这是有意的取舍：判断「改写」和「换成新任务」需要语义理解，而插件只认痕迹。
+| Fact at settlement | Result |
+| --- | --- |
+| All suspended items are explicitly marked `completed` | `forget` immediately (also filtered during same-turn rendering) |
+| There are todo items, but no suspended item is still pending/in_progress | `forget` (the rewritten/deleted portion counts as cancelled at the turn boundary) |
+| A todo-less snapshot (`items: []`, only `progress`) | Serves only as a same-turn anchor; `forget` as soon as `turn-stopping` arrives for the turn that received the interjection, and do not carry it into the next turn's `## Suspended work` (with no open todos there is no cross-turn proof that something is still owed) |
+| A suspended item is still unfinished | Keep it, and render only the items that are still open |
 
-触发点只有一个：`agent/pre-step` 里 `detectInterjection` 为真那一刻。**不设周期检查点**——周期写盘要每回合付费，而读它的时机（恢复上下文、重启后继续）却很稀少。
+Where it is written: `suspended-<session>.json` under `storeDir` (default `DSH_HOME/task-anchor`, falling back to `~/.dsh/task-anchor`); the full plan text is still never persisted. `items` is the only copy of "which items are suspended and still owed across turns", and `progress` is the minimal same-turn record of work in flight when todos are absent. **It does not expire by turn count**: open items across turns stay visible until completed or until settlement at the turn boundary is empty; orphan files are swept via `storeTtlDays` (default 7 days) the next time a snapshot is written. `anchorTextFor()` calls `forget` directly when it is not this turn and `items` is empty, so todo-less snapshots left behind by the old version do not render across turns either.
 
-落到哪：`storeDir`（默认 `DSH_HOME/task-anchor`，再退 `~/.dsh/task-anchor`）下 `suspended-<session>.json`，内容只有 `{version, session, turn, seq, at, interjection, items, stoppedAt}`。计划全文不落盘——它在 session log 的 `todo/write` 里，抄一份只会让两份状态漂移；`items` 例外，因为它是「哪些项被挂起」这件事的唯一记录。
+How it is read back: at every assembly, the same system-prompt section renders the snapshot as `## Suspended work` or, in the same turn, `## Interjection during this turn` (unfinished items + the work in flight at arrival + every interjection that interrupted it in arrival order, each with its own session event number), **sharing one section with the contract**. The wording is advisory ("if the user says continue, pick up from here; if the user says cancel, rewrite the list"), not "you must continue" — otherwise it would be another kind of hijacking.
 
-**不按轮数过期**：用户可能安静五轮之后才说「继续」，而这正是它存在的理由（billion-context 之类的压缩会把计划挤掉）。消失条件只有两个：渲染时交集为空（项被删/改写）、或下一轮 `turn-stopping` 时交集为空（顺手删文件）。若模型永远不重写清单，它就一直显示——那是「活还没做完」的诚实表达。
+**Evidence does not go into the prompt, but must be discoverable**: the snapshot's `seq` (the sequence number of the last event at the moment of suspension) is also rendered, with a note to "use `session_event_read` to read back the transcript around that event". Stuffing what has already been found into the prompt costs **every turn**, whereas compaction changes the context and the session log itself remains complete; so the right approach is to provide an entry point, not to relocate the material. The contract therefore gains one more rule: intermediate conclusions that are expensive to retrieve again (more than one call, money or quota spent, external side effects) are written to a file, with the todo pointing at it; cheap ones (recoverable with a single search) are not persisted.
 
-怎么读回来：system prompt 的同一 section 在每次组装时把快照渲染成 `## Suspended work`（未完成项 + 打断它的那句话 + 停在哪），**和契约共用一个 section**，所以稳态下多出的 token 是 0。措辞是 advisory 的（「用户说继续就从这里接；用户说取消就重写清单」），不是「必须继续」——否则就是另一种劫持。
+### 7.1 When there are no suspended items: one `Open items:` line
 
-**证据不进 prompt，但要可发现**：快照里的 `seq`（挂起那一刻最后一条事件的序号）也渲染出来，附一句「用 `session_event_read` 回读该事件附近的转录」。把已查到的东西塞进 prompt 是**每轮**付费，而压缩动的是上下文、session log 本身是完整的；所以正确做法是给一个入口，不是搬家。契约里因此多一条纪律：重取昂贵（不止一次调用、花了钱或配额、有外部副作用）的中间结论写成文件，todo 指向它；重取便宜的（一次搜索就能拿回来）不落。
+Only a plan that was "interrupted by an interjection" gets a snapshot. A normal multi-step task without an interjection has only the todo panel to rely on — and the panel is the current turn's tool card, gone when the turn ends, while the log is not something the model can read every time. So when **there is no snapshot but there are unfinished items**, the section appends one line at the end: `Open items: <unfinished items>; ...and N more` (truncated by `maxNoticeItems`, 120 characters per item). When a snapshot exists, the line is not appended, so the same batch of items does not appear twice in one prompt. About 20–40 tokens per request.
 
-### 7.1 没有挂起项时：一行 `Open items:`
+Why it must be derived from the log rather than from this step's payload: the prompt is assembled **before** `agent/pre-step` (0.3.0-rc.3 is still claim → assemble → pre-step), so by the time pre-step runs it is too late for this step's interjection to enter the current prompt. The arrival snapshot therefore hooks the earlier `session/event`, and `liveSnapshots` (keyed by session id) lets the immediately following assembly read it directly, instead of waiting for pre-step to write it to disk and reading it back.
 
-只有「被插话打断」的那份计划才有快照。普通的多步任务没有插话，就只能靠 todo 面板——而面板是当轮的工具卡片，回合结束就没了，日志也不是模型每次都能读的东西。所以 section 在**没有快照但有未完成项**时，末尾追加一行 `Open items: <未完成项>; ...and N more`（`maxNoticeItems` 截断，单项 120 字）。有快照时不再追加，避免同一批条目在一段 prompt 里出现两遍。约 20–40 token/请求。
+### 7.2 After a cancellation: no more re-narration
 
-为什么必须从日志推导而不是从本步 payload：prompt 在 `agent/pre-step` **之前**组装（0.2.2-rc.3 的 `agent.ts:300` vs `:302-303`），本步的插话在组装时还不存在。
+"No longer in the list and settled empty at the turn boundary" is the plugin's cancellation signal: the anchor disappears, `Open items` no longer lists the item, and the guard no longer nudges. This fixes the **state**, not the **mouth** — in live testing of the previous version, the model explained the mechanism by bringing up the cancelled task three times, which sounded to the user like "still hung up on it". So the contract adds a section, `### After a cancellation`: once cancelled, stay quiet; do not re-narrate the cancelled task in later replies, explanations, notes, or reports. If the user asks why, answer once and then let it go. The plugin cannot block this mechanically (it cannot read the model's prose), so it can only be written into the contract as a soft constraint — the same layer as "advisory".
 
-### 7.2 取消之后：不再复述
+### 7.3 Orphan snapshots: swept only in passing, on write
 
-「清单里没了」是插件的取消信号：锚点消失、`Open items` 不再列出、守卫不再提醒。这解决的是**状态**，不解决**嘴**——上一版实测里，我在解释机制时反复把已取消的任务讲了三遍，用户听感就是「还在纠结」。所以契约多一节 `### After a cancellation`：取消之后就安静，不许在后续回复、解释、笔记、报告里复述被取消的任务；用户问原因就答一次，然后继续放下。这不是插件能机械拦的（它读不到我的正文），只能写进契约做软约束——和「advisory」同一层。
+Of the three cases where a file "cannot be deleted", only one is real: a session crashes or is left idle and never reaches `turn-stopping` again, so its `suspended-<session>.json` becomes an orphan (that is how `suspended-unknown.json` came about). The other two are **design signals** and must not be deleted: when the model forgets to update the todos, the anchor stays visible — that is exactly the reminder that something is "still owed"; and `Open items:` is stateless rendering, with nothing on disk to clear.
 
-### 7.3 孤儿快照：只在写的时候顺手扫
+The sweep lives in `remember()` — that is, it runs **only when a snapshot is written**, once; there is no periodic job and no per-turn scan. Its scope is pinned to three rules: scan only the single directory `storeDir`, recognize only `suspended-*.json`, and never delete the current session's file; session archives under `DSH_HOME/sessions` belong to the harness and are not touched by a single byte. Threshold: `storeTtlDays` (default 7 days; 0 disables). Better to leave one orphan behind than mistakenly delete a suspended plan that someone still needs to read.
 
-三种「删不掉」的情况里，只有一种是真的：会话崩了或被搁置，那个会话再也不会走到 `turn-stopping`，`suspended-<session>.json` 就成了孤儿（`suspended-unknown.json` 就是这么来的）。另外两种是**设计信号**，不能删：模型忘了改 todo 时锚点一直显示，那本来就是「还欠着」的提醒；`Open items:` 是无状态渲染，没有盘可清。
+### 7.4 What `wait` can and cannot do
 
-清扫放在 `remember()` 里——也就是**只在写快照时**跑一次，不设周期任务，不扫每轮。范围卡死三条：只扫 `storeDir` 这一个目录、只认 `suspended-*.json`、永不删当前会话的文件；`DSH_HOME/sessions` 下的会话归档属于 harness 自己的管理，一个字节都不碰。阈值 `storeTtlDays`（默认 7 天，0 关闭）。宁可留一个孤儿，也不误删一份还有人要读的挂起计划。
+`returnPolicy: wait` changes only one branch: it returns early (`return`) in `agent/turn-stopping` and does not send a steer. Everything else stays the same — interjections are still persisted, `## Suspended work` is still rendered, `Open items:` still appears, and the todo list remains the only state.
 
-### 7.4 `wait` 能做什么、不能做什么
+**What it cannot do** (with only `wait` enabled): abort a running turn. `agent/turn-stopping` is dispatched only when the turn has "already decided to wrap up", and `agent.steer()` can only append a step to the turn; neither has "interrupt" semantics. So in `wait` mode the only thing that can ask for a stop is the contract text (`### Waiting for the user`), and whether it works depends on the model following it.
 
-`returnPolicy: wait` 只改一个分支：`agent/turn-stopping` 里提前 `return`，不发 steer。其余全部照旧——插话照样落盘、`## Suspended work` 照样渲染、`Open items:` 照样出现、todo 照样是唯一状态。
+Live test on 2026-11-15: with only `wait` enabled, the guard indeed did not nudge, but the turn did not stop either — the model went on and finished the suspended plan on its own. This is not the config failing to take effect: "do not nudge" and "make it stop" are two different things.
 
-**做不到**（只开 `wait` 时）：中止一个正在跑的回合。`agent/turn-stopping` 是回合「已经决定收尾」时才派发的事件，`agent.steer()` 只能往回合里追加一步，两者都不具备「打断」语义。所以 `wait` 模式下能请求停下的只有契约文字（`### Waiting for the user`），效果取决于模型是否照做。
+For scenarios that need a "soft stop", `wait` + the contract + an explicit interjection such as "don't do X yet; wait for me" is still recommended. The plugin offers no mechanical "guaranteed stop" switch (see §7.5).
 
-2026-11-15 实测：只开 `wait` 时守卫确实没催，但回合也没有停 —— 模型自己接着把挂起计划做完了。这不是配置没生效，而是「不催」与「让它停」是两件事。
+### 7.5 `forceStop` has been removed entirely (2026-12-16, v0.5.0)
 
-**更正**：早先这里写着「要机械保证停，只能改 DSH 核心」，那句话是错的。`agent/pre-step` 的 waterfall 返回值就是这一步的 `PreStepDecision`，`reject` 会让 `turn()` 在打开 step 之前收尾 —— 不需要改核心。机械停的实现与代价见 §7.5。
+0.4.x offered an experimental `forceStop` switch (`off` / `always` / `triage`) and keyword lists `cancelPatterns` / `amendPatterns`: at `agent/pre-step` it would `append` claimed messages back to `next-turn` and return `reject`, ending the turn before the model could read the interjection. The cost was that the host played its "task finished" notification sound, the rejected turn had no assistant closing message, and supplements, corrections, and follow-up questions were all hard-stopped as "another matter" — the model never got a chance to handle them according to the nature of the interjection.
 
-需要「软停」的场景仍然推荐：`wait` + 契约 + 在插话里明确写「先别做 X，等我」。需要「必定停」的场景用 `forceStop`。
+On 2026-12-16 the user decided not to keep this optional capability, and v0.5.0 removes the entire implementation and the three config keys; even if an old config still contains those keys, `normalizeConfig` simply ignores them. The plugin is now purely prompt text: it does not touch the inbox, does not `reject`, does not re-post messages, and does not classify keywords; all triage is handled by the model according to the contract once it sees the same-turn anchor. The historical mechanism and the live evidence from 2026-11-15 are preserved in the 0.4.0 section of `CHANGELOG.md` and in the historical evidence in `docs/STATUS.md`.
 
-### 7.5 `forceStop`：唯一会拒绝一步的开关
+### 7.6 Same-turn interjection anchor: written on arrival, visible in the same step, soft triage (revised 2026-12-16)
 
-`agent/pre-step` 的 waterfall 返回值就是这一步要用的 `PreStepDecision`（`dsh-agent-loop/src/agent.ts:302-303`）。返回 `reject` 时，`turn()` 在 `:354-357` 把 `turnEnds` 记成 `blocked` 并直接返回：`this.step()` 不会被调用，没有 `step/start`，也不花模型调用。这是本插件唯一会**结束**回合的路径，默认关。
+The goal is not to "let the plugin decide", but to **make the model see, in the very step that claims the interjection: which message interrupted it, what it was doing when the message arrived, and how it should now triage the interjection**. The old implementation had three breakpoints, all observed in real logs (§9):
 
-三个必须处理的细节：
+- The old `remember()` wrote the snapshot only at `agent/pre-step`, while the prompt is assembled before that ⇒ the anchor was always one step late, and the model had already started the next batch of tool calls with the old instructions;
+- An empty `openTodos()` meant `return null` ⇒ in long-session samples that wrote no todos, the plugin was completely silent;
+- The anchor lived or died by `items ∩ openTodos()` ⇒ when the model rearranged the todos into a new list in the step after the interjection, the anchor was immediately cleared by `forget`.
 
-1. **消息已经被 claim 走**（`:293` 在派发之前），`reject` 会把这一批消息连同 runtime-context 一起丢掉。所以先 `inbox.append('next-turn', message)`（持久化的 splice），再 `reject`。
-2. **唤醒要推迟**。驱动运行中收到的 wake 会被丢掉：`wakeDriver()` 只在 idle 相位起新 driver（`:235-255`），running 相位只有 maintenance 或「aborted 后的 send」会 latch。所以在 `setImmediate` 里等 `agent.status === 'idle'`，再 `followup()`；并且先 `inbox.remove(id)` 掉刚放回的那份，避免同一 id 出现两次。
-3. **失败不炸 turn**。放回、唤醒各包一层 try/catch，最坏情况是消息留在队列里等下一个边界交付（不丢）。
+The current mechanism:
 
-代价：`turn/end` 的 reason 是 `blocked`，UI 上没有 assistant 收尾语；被停的那一步的 runtime-context 会被丢弃（下一回合重新组装）。这些都是「停下来」本身的意思，不是缺陷。
+- **Visible in the same step**: when `session/event` receives a user next-step splice, it records a snapshot in `liveSnapshots`, and the immediately following `systemPrompt.assemble` renders it. No DSH core change is needed, and the transcript is not polluted.
+- **An anchor even without todos**: `items` may be empty, and `progress` is taken from the log (see §7). `anchorTextFor()` returns an empty string only when both `items` and `progress` are empty; the arrival snapshot's `seq` is the splice event number, so `session_event_read` can take you back to the work in flight before the interjection.
+- **Freeze the baseline, append to history**: the second and later interjections in the same turn append `{seq, text}` to the `interjections` history and point the compatibility fields `interjection` / `seq` / `at` at the latest entry, while keeping the first `progress` and `items`; a single interjection still renders as `Message that interrupted it: "…" (session event #seq)`, and multiple interjections render as an itemized list under `Messages that interrupted it, oldest first:` (each with its own event number). The contract and same-turn anchor add arbitration for multiple interjections: a later explicit instruction overrides a conflicting earlier one; an amendment or constraint updates the affected items; independent requests are handled in arrival order or by dependency, without silently dropping earlier owed items; only an explicit cancellation or stop skips the corresponding item, and a cancellation also drops stale work that depended on it; once the valid requests are handled, the original task resumes. Deciding what kind of interjection it is remains the model's job; the program only presents the raw text and performs no structured classification.
+- **Two headings for the same turn; across turns only open items count**: `activeTurnOf(events)` returns the turn that is genuinely still open (it becomes 0 upon `turn/end`, rather than continuing to return the old turn after the turn ends as `currentTurnOf` does). If they are equal ⇒ `## Interjection during this turn`, where `items` may be empty as long as there is `progress`; if not equal ⇒ `## Suspended work`, which requires at least one open suspended item (`items` non-empty), otherwise `forget` immediately.
+- **Supplements and corrections need one visible acknowledgement sentence, used only when a same-turn anchor is present**: the contract and the same-turn anchor both state explicitly that if the interjection is supplementary information or a correction, first acknowledge it with one short visible reply (for example, "已收到补充信息：…" — "Additional information received: …"), then update the affected items in place and continue; only a cancellation rewrites the list to remove items; only an independent new task that genuinely replaces the current work stops the turn at this point, with one sentence stating what is parked and an answer to the new question first. This way, "handle each interjection according to its nature" remains the model's semantic judgement and does not need to be compressed into a program-readable classification signal. The contract now also opens with a Scope: **the interjection acknowledgement format may be used only when the same step still carries the same-turn interjection block (the block listing the interrupted work and the raw interjections); an ordinary user message that opens a new turn is answered directly in your normal voice and must never begin with "已收到补充信息：…"** — this fixes the 2026-12-16 live failure where the model misapplied the previous turn's interjection-acknowledgement format to an ordinary reply in a new turn. Scope does not spell out the literal heading of the same-turn interjection block, to avoid a new turn without an anchor mistaking that heading for an anchor that is present (this is also the criterion used by existing tests and probes).
+- **Continue by default; stop only when an interruption is explicitly required or continuing would go wrong**: the contract and same-turn anchor add two readings — ① the interjection repeats or near-restates the instruction already being carried out: do not restart the task or end the turn; first tell the user briefly, "你这条指令重复了，我继续处理当前任务。" ("This instruction repeats the one in progress; I'll continue with the current task."), then continue the original task; ② an incidental question or small talk unrelated to the current work: answer it first, then return to the parked work in the same turn, and **do not end the turn merely because the question is unrelated to the current task**. Another new task or a change of topic also defaults to handling it first and then continuing the original task in the same turn; **only in two cases should the current work stop proactively: the interjection explicitly requires an interruption (stop, wait, cancel, or change the goal), or continuing the original work would conflict with the new message or produce a bad outcome (wrong target, unsafe or wasted changes, contradictory instructions)**. Only in those two cases should the turn stop here: say in one sentence what is suspended or dropped and why, leave the items for the next turn, and answer the new question first. The old same-turn anchor had only three readings — "supplement/correction, cancellation, another matter" — and classified incidental questions and unrelated small talk as "separate work → stop this turn now", so the turn ended after the temporary question was answered; it is now rewritten to the continue-by-default principle above, with the contract and anchor using the same categories.
 
-为什么默认关：结束一个正在跑的回合是**代替用户**做决定，而插话可能只是顺口一问。开它是配置行为，不是默认行为。
+It still does not touch the inbox, does not reject, and does not re-post messages; `forceStop` and its keyword configuration have been removed entirely (§7.5). The risk is the inherent cost of a soft constraint: the model may read the hint and still ignore it — the user has explicitly ruled out turning this into a structured signal of the interjection's nature or a `tools/pre-execute` mandatory gate; if that is needed later, it should be discussed as a separate project.
 
-**三档**：`off`（默认）/ `always`（任何插话都停）/ `triage`（只看文本像不像「另一件事」）。
+Implementation: `activeTurnOf` / `inflightText` / `completedTodoContents` / `buildAnchorText` / `buildContractText` in `lib/policy.js`; `liveSnapshots`, the arrival listener, `buildSnapshot()`, `remember()`, `anchorTextFor()`, and the turn-boundary settlement at `turn-stopping` in `lib/index.js`.
 
-`triage` 的存在理由是用户体感：插话如果是**取消**（「算了」「不用了」）或**补充修改**（「改成」「换成」），回合不该被切断——这两种情况下前一份计划要么作废、要么变形，模型在本轮里改写 todo 就够了；只有「另一件事」才需要先挂起、下一回合交付。但插件读不到语义，`triage` 只是关键词启发式（`cancelPatterns` / `amendPatterns`，可覆盖，编译失败的条目会被丢掉）。它的误判方向是安全的：误判成 cancel/amend ⇒ 不停，退化成 `off` 的行为；误判成 other ⇒ 停，退化成 `always` 的行为。真正的语义判断仍然留给模型和契约。
+### 7.7 First-run notice: putting the switches in front of the user once
 
-**但它不是主路径**（2026-11-15 的决定）。`forceStop` 停的是**回合**，用户体感到的是「任务被打断」+ 宿主播一次「任务结束」提示音；而插话往往只是顺口一问。用关键词表去替用户判断「该不该停」，本质上是把语义判断塞进一个看不见上下文的启发式里——`triage` 只是把这个判断做得没那么粗暴，没有解决「插件不该替用户决定」这件事。所以：`forceStop` 保持可用、默认关、文档标为实验性；主路径改成 §7.6。
+The plugin has no client UI (`inject = ['systemPrompt']`; it only puts text into the prompt and reads state from the todo log), so "tell the user which options exist after deployment" can only be said once through the model's mouth. The approach:
 
-### 7.6 同回合插话提示：把两个任务并排摆好，让模型自己决定
+- In `apply()`, check whether `<storeDir>/first-run.json` exists; if not ⇒ this process counts as a first run, and the marker is written immediately (failure is silent; it will try again next time).
+- On a first run, append `## First run` after the contract section: list the current values and meaning of `returnPolicy` / `onInterject` / `storeTtlDays`, and ask the model to relay them in a short paragraph and ask the user whether to change anything, with "do not repeat this in later runs". The version number is read directly from the package manifest via `import manifest from '../package.json' with { type: 'json' }`, so this note cannot be left stale when the version changes.
+- The marker is written in the store directory rather than elsewhere: it naturally follows `storeDir`, is visible to tests and users, and does not interfere with `pruneSnapshots()`, which scans only `suspended-*.json`.
 
-目标不是「让插件判断」，而是**让模型在插话落地的那一步就看到：挂起的是哪几项、打断它的是哪句话、自己现在有三个选择**。
+Why not a UI pop-up: that would require changing the DSH frontend or depending on some client plugin, which is outside this repository's boundaries; having the model relay it once, by contrast, fits the existing division of labour: the plugin only supplies facts, and the user decides.
 
-信息本来就够：`agent/pre-step` 拿到 `messages` 与 `position.turn`，`remember()` 写下 `{turn, seq, items, interjection}`。缺的是**时机**——`## Suspended work` 的措辞是「以后想继续就从这里接」，适合跨回合提醒，不适合「此刻还没答复」。于是同一份快照按 `snapshot.turn` 与日志里最后一个 `turn/start` 的 `turn` 比较，分成两种渲染：
+## 8. A real silent failure (0.2.2-rc.3)
+After the guard shipped, a real interjection produced no steer, and the log had no `steered a reminder` either. The root cause was not an event name but that the plugin read `agent.session.events`:
 
-- 相等 ⇒ `## Interjection during this turn`：列出被挂起的条目、插话原文、事件号，然后给出三个读法（取消 → 重写清单；补充 → 就地改项；另一件事 → **本回合就停**，一句话说明挂起了什么、把项留给下一回合），并明说「不要一边让用户等答案、一边继续磨挂起的项」。
-- 不等 ⇒ 原来的 `## Suspended work`：提醒「想继续就从这里接；取消就重写清单」。
+- `Session` at `dsh-session/src/index.ts:555` has only `private log`, not `events`; the public accessor is `snapshotEvents()` (`:759-768`).
+- So `openTodos(undefined)` threw at `events.length`, was swallowed by turn-stopping's `catch` into a single debug log line ⇒ the guard stayed silent and did not nudge.
+- Secondary problem: a real `assistant/message` has the data shape `{turn, step, message, usage, stream}`, with the message body at `data.message`; the old implementation read `event.data` ⇒ `content` was unavailable ⇒ `skipWhenAsking` never took effect.
 
-这个方案不碰 inbox、不 reject、不重投消息，因此没有提示音、没有 `blocked`、不会让消息在 UI 与转录里错位；模型仍然是唯一的语义判断者，插件只是保证它**在正确的那一步**拿到正确的事实。风险也很直白：模型可以不照做——它读到了提示仍然继续跑。那种情况下的兜底是 `turn-stopping` 的 steer（`auto` 模式）或契约本身，而不是把决定权收回到插件手里。
+Lesson: **catching everything in turn-stopping makes "the code is wrong" and "the conditions are not met" look identical**. Both places now leave greppable debug messages (`guard skipped` / `anchor skipped` / `observation skipped`).
 
-实现位置：`lib/policy.js` 的 `currentTurnOf(events)` 与 `buildAnchorText({ sameTurn })`、`lib/index.js` 的 `anchorTextFor()`。
+## 9. 2026-12-16 regression: why the plugin was silent on long-session samples
 
-### 7.7 首次运行提示：把开关摆到用户面前一次
+Even with this plugin loaded, the user still felt the model "kept its head down and worked" after an interjection. The forensic conclusion from that day's session logs is not that the DSH event API was broken (`agent/pre-step`, `agent/turn-stopping`, `agent/inbox/spliced`, and `session/event` were all still present in 0.3.0-rc.3); rather, three premises of the old mechanism failed at the same time:
 
-插件没有客户端界面（`inject = ['systemPrompt']`，只往 prompt 里塞文字、从 todo 日志里读状态），所以「部署后告诉用户有哪些选项」只能借模型的嘴说一次。做法：
+1. **The model no longer maintains todos**: `session sample A` had no `todo/write` at all; none of its three real interjections (#393 / #427 / #633) triggered an anchor — `remember()` returned null. `session sample B` likewise had zero `todo/write` entries, and real interjections #230 / #274 / #280 also got no anchor.
+2. **Rewriting the todos made the anchor vanish**: `session sample C` (an actual run on rc.2) received interjection #1426 at turn 8 step 7; the old code waited until step 9 pre-step to write the snapshot, but the model replaced 5 todo items with 2 new ones in step 9 (#1442), so the intersection at step 10 assembly was empty ⇒ `forget()`. From then on the prompt had no anchor, and the model kept going for 150+ steps before producing its first paragraph of text.
+3. **The anchor was one step late**: even when todos existed, the prompt was assembled before pre-step, so the step that claimed the interjection could not see the anchor; the same-turn hint appeared only in later steps, by which time the model had usually already issued its next batch of tool calls.
 
-- `apply()` 里查 `<storeDir>/first-run.json` 是否存在；不存在 ⇒ 本次进程算首次，立刻写标记（失败静默，下次再来）。
-- 首次时在契约段后追加 `## First run`：列出 `returnPolicy` / `forceStop` / `onInterject` / `storeTtlDays` 的当前值与语义，要求模型用一小段话转述并问用户要不要改，且「不要在后续运行里重复这段」。版本号 `import manifest from '../package.json' with { type: 'json' }` 直接读包清单，所以改版本号时这里不会被忘记同步。
-- 标记写在 store 目录而不是别处：它天然跟着 `storeDir` 走，测试与用户都能看到；`pruneSnapshots()` 只扫 `suspended-*.json`，不会被它干扰。
-
-为什么不做成 UI 弹窗：那要改 DSH 前端或依赖某个 client 插件，超出本仓边界；而模型转述一次正好符合「插件只提供事实、用户自己决定」的既有分工。
-
-## 8. 一次真实的静默失败（0.2.2-rc.3）
-守卫上线后在真实插话里没有 steer，日志里也没有 `steered a reminder`。根因不是事件名，而是插件读了 `agent.session.events`：
-
-- `dsh-session/src/index.ts:555` 的 `Session` 只有 `private log`，没有 `events`；公开读法是 `snapshotEvents()`（`:759-768`）。
-- 于是 `openTodos(undefined)` 在 `events.length` 抛错，被 turn-stopping 的 `catch` 吞成一行 debug 日志 ⇒ 守卫静默不催。
-- 次生问题：真实 `assistant/message` 的 data 形状是 `{turn, step, message, usage, stream}`，消息体在 `data.message`，旧实现读 `event.data` ⇒ `content` 取不到 ⇒ `skipWhenAsking` 永远失效。
-
-教训：**在 turn-stopping 里 catch 一切，会把「代码错了」和「条件不满足」变成同一种表现**。现在两处都留了可 grep 的 debug 文案（`guard skipped` / `anchor skipped` / `observation skipped`）。
+Also, in the real 0.3.0-rc.3 pipeline, the splice happens while the previous step's tools are still executing (for example `session sample C`: #1421 splice → #1423 step end → #1424 claim remove → #1425 step start → #1426 user/message). Therefore a `session/event` listener on `agent/inbox/spliced` can obtain the complete interjection before prompt assembly, without waiting for pre-step. The three changes in the current working tree (arrival snapshot, `progress` fallback / turn-boundary settlement, acknowledge supplements first) address points 1–3 above; verified by replaying real logs: in `session sample C`, the step 8 immediately following #1421 renders `## Interjection during this turn` (with the 5 original items and the progress), and `session sample B`'s #230 / #274 and `session sample A`'s #386 / #421 / #623 likewise each render a same-turn anchor in the next step even with no todos. **This is still replay, not live verification**; DSH must be restarted to load `lib/**`, after which whether the model acknowledges first and then continues under the new contract must be confirmed in a real long-session interjection.

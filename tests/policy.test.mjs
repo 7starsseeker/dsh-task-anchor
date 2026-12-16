@@ -11,7 +11,6 @@ import {
   buildContractText,
   buildFirstRunText,
   buildNoticeText,
-  classifyInterjection,
   currentTurnOf,
   detectInterjection,
   endsWithQuestion,
@@ -169,6 +168,11 @@ test('normalizeConfig fills defaults and clamps bad values', () => {
   assert.equal(tuned.storeTtlDays, 0)
   assert.equal(normalizeConfig({ storeTtlDays: 30 }).storeTtlDays, 30)
   assert.equal(tuned.contract, true)
+  assert.equal('forceStop' in defaults, false, 'the hard-stop switch was removed')
+  assert.equal('cancelPatterns' in defaults, false)
+  assert.equal('amendPatterns' in defaults, false)
+  const legacy = normalizeConfig({ forceStop: 'always', cancelPatterns: ['('], amendPatterns: ['x'] })
+  assert.deepEqual(Object.keys(legacy), Object.keys(defaults))
 })
 
 test('buildAnchorText points at the transcript when a sequence is known', () => {
@@ -249,40 +253,19 @@ test('wait mode asks the model to stop; auto mode asks it to resume', () => {
   assert.match(buildContractText(), /### Resuming suspended work/)
 })
 
-test('classifyInterjection separates cancellation, amendment, and separate work', () => {
-  const cfg = normalizeConfig({ forceStop: 'triage' })
-  assert.equal(classifyInterjection('算了，这个先不做了', cfg), 'cancel')
-  assert.equal(classifyInterjection('把日志改成中文注释', cfg), 'amend')
-  assert.equal(classifyInterjection('炸鸡为什么比炸鸭炸鹅多？', cfg), 'other')
-  assert.equal(classifyInterjection('', cfg), 'other')
-})
-
-test('forceStop normalizes to off/always/triage and drops broken patterns', () => {
-  assert.equal(normalizeConfig({}).forceStop, 'off')
-  assert.equal(normalizeConfig({ forceStop: true }).forceStop, 'always')
-  assert.equal(normalizeConfig({ forceStop: 'always' }).forceStop, 'always')
-  assert.equal(normalizeConfig({ forceStop: 'triage' }).forceStop, 'triage')
-  assert.equal(normalizeConfig({ forceStop: 'yes please' }).forceStop, 'off')
-
-  const custom = normalizeConfig({ cancelPatterns: ['打住', '('] })
-  assert.equal(custom.cancelPatterns.length, 1, 'an uncompilable pattern is dropped')
-  assert.equal(classifyInterjection('打住吧', custom), 'cancel')
-})
-
 test('the first-run note names the switches and their current values', () => {
   const text = buildFirstRunText({
     version: '9.9.9',
     returnPolicy: 'wait',
-    forceStop: 'triage',
     onInterject: 'off',
     storeTtlDays: 3,
   })
   assert.match(text, /^## First run/)
   assert.match(text, /task-anchor v9\.9\.9/)
   assert.match(text, /returnPolicy: wait/)
-  assert.match(text, /forceStop: triage/)
   assert.match(text, /onInterject: off/)
   assert.match(text, /storeTtlDays: 3/)
+  assert.doesNotMatch(text, /forceStop/)
   assert.match(text, /cordis\.patch\.yml/)
   assert.match(text, /[Aa]sk whether the user wants to change/)
   assert.match(text, /Do not repeat this note on later runs/)
@@ -290,4 +273,47 @@ test('the first-run note names the switches and their current values', () => {
 
 test('the first-run note works without a version', () => {
   assert.match(buildFirstRunText({}), /`task-anchor` against this store/)
+})
+
+test('an anchor can describe work in flight without any todo', () => {
+  const withProgress = buildAnchorText({
+    items: [],
+    progress: '正在核对版本号',
+    interjection: '顺便看一眼测试',
+    seq: 42,
+    sameTurn: true,
+  })
+  assert.match(withProgress, /## Interjection during this turn/)
+  assert.match(withProgress, /正在核对版本号/)
+  assert.match(withProgress, /顺便看一眼测试/)
+  assert.match(withProgress, /session event #42/)
+  assert.equal(buildAnchorText({ items: [], progress: '', sameTurn: true }), '')
+})
+
+test('multiple interjections render oldest first with their own event numbers', () => {
+  const body = buildAnchorText({
+    items: [],
+    progress: '正在核对版本号',
+    interjection: '最后一条',
+    interjections: [
+      { seq: 101, text: '第一条' },
+      { seq: 105, text: '第二条' },
+      { seq: 109, text: '最后一条' },
+    ],
+    seq: 109,
+    sameTurn: true,
+  })
+  assert.match(body, /Messages that interrupted it, oldest first:/)
+  assert.ok(body.indexOf('第一条') < body.indexOf('第二条'))
+  assert.ok(body.indexOf('第二条') < body.indexOf('最后一条'))
+  assert.match(body, /"第一条" \(session event #101\)/)
+  assert.match(body, /"最后一条" \(session event #109\)/)
+})
+
+test('contract limits the acknowledgement format to an in-turn anchor', () => {
+  const text = buildContractText()
+  assert.match(text, /only when this step also contains the same-turn interjection block/)
+  assert.match(text, /never prefix such a reply with "已收到补充信息/)
+  assert.match(text, /a duplicate of the instruction already being carried out/)
+  assert.match(text, /do not end the turn merely because the question is unrelated/)
 })
