@@ -10,7 +10,7 @@
       config:
         # 总开关。false 时插件挂载即返回，不注册任何 section / 监听器。
         enabled: true
-        # 系统提示里的「中途消息处理契约」。约 320 tokens/请求，关掉可省。
+        # 系统提示里的「中途消息处理契约」。原样约 6.2K 字符、每请求常驻（实际 token 随分词器），关掉可省。
         # 关掉也会一并关掉「Suspended work」段（两者共用一个 section）。
         contract: true
         # turn-stopping 守卫（未完成 todo 的机械兜底）。

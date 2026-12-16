@@ -2,6 +2,15 @@
 
 Net changes between **public releases**. Internal iterations that never shipped are not listed.
 
+## 0.5.1 — 2026-12-16
+
+**Removed — first-run notice**
+
+- Removed the one-time `## First run` prompt section, the `first-run.json` marker and its read/write helpers, and the first-run check in `apply()`. A fresh store's first start now renders only the normal contract, asks the model for no announcement, and writes no marker or empty directory; the store directory is created on demand by the first snapshot save.
+- Deleted `buildFirstRunText()` and the `package.json` manifest import and `version` export that existed only for the notice. `package.json` remains the sole version source for npm and the CHANGELOG; runtime code neither reads nor hard-codes it. A legacy `first-run.json` is ignored, not read or swept.
+- **Tests**: 48 (`node --test`), down from 51: removed two notice-wording policy tests and two first-run wiring tests (including the old runtime-version check), and added one wiring test asserting that a fresh store renders exactly the normal contract and creates no store directory. Verified by offline unit tests; not yet run live under DSH. No config keys changed.
+- **Docs correction**: the contract is about 6.2K characters as written per request (actual tokens depend on the tokenizer). Earlier release notes' “~320 tokens/request” was too low; the size figures in the README, `docs/STATUS.md`, and the `cordis.patch.yml` comment now reflect this. Also tightened 0.5.0 wording: the plugin does not rewrite or redeliver messages, but it is not write-free—it writes snapshots and can append its own notice via `agent.steer()`.
+
 ## 0.5.0 — 2026-12-16
 
 **Same-step interjection anchor**
@@ -22,7 +31,7 @@ Net changes between **public releases**. Internal iterations that never shipped 
 - Contract and anchor add arbitration: a later conflicting instruction overrides an earlier one; corrections and constraints update their target item; independent requests are not dropped when a newer one arrives; cancellation also drops stale dependent work; after all still-valid requests are handled, resume the parked task unless the latest instruction stopped or replaced it.
 - One interjection keeps `Message that interrupted it: "…" (session event #seq)`. Several render `Messages that interrupted it, oldest first:` with one line per message and its own event number.
 
-**Removed — hard stop**: the experimental `forceStop` switch (`off` / `always` / `triage`) and its keyword lists `cancelPatterns` / `amendPatterns` were removed outright. Hard-stopping a turn before the model could read the interjection made the plugin decide for the user and turned supplements or corrections into interrupted turns, so keeping it as an optional feature was rejected. Legacy config keys are accepted but ignored. The mechanism stays pure prompt text: no structured classification of interjection intent and no `tools/pre-execute` gate. Defaults for the existing keys are unchanged (`onInterject: triage`, `returnPolicy: auto`); no config keys were added.
+**Removed — hard stop**: the experimental `forceStop` switch (`off` / `always` / `triage`) and its keyword lists `cancelPatterns` / `amendPatterns` were removed outright. Hard-stopping a turn before the model could read the interjection made the plugin decide for the user and turned supplements or corrections into interrupted turns, so keeping it as an optional feature was rejected. Legacy config keys are accepted but ignored. The plugin no longer rewrites or reposts user messages: there is no structured classification of interjection intent and no `tools/pre-execute` gate, and under `returnPolicy: auto` the guard only appends its own notice through `agent.steer()`. Defaults for the existing keys are unchanged (`onInterject: triage`, `returnPolicy: auto`); no config keys were added.
 
 **Tests**: 51 (`node --test`), covering the same-turn splice anchor, todo-less snapshot settlement, ordered multi-interjection history, and legacy `forceStop` configuration being ignored. Offline probes verify the splice path, todo-less snapshots, turn-boundary settlement, and ordered multi-interjection history; live DSH sessions verify same-turn anchors and ordered multi-interjection lists.
 

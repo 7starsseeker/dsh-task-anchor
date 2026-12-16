@@ -16,7 +16,7 @@ step 边界
    ├─ inbox.claim(target, turn)                        inbox.ts:71
    │    = 全部 next-step + (target==='next-turn' ? 1 条 next-turn)
    ├─ systemPrompt.assemble(assembleContextFor(agent)) agent.ts:237   ← 契约 section 在这里展开
-   ├─ agent/pre-step waterfall                        agent.ts:238   ← 本插件只读观察
+   ├─ agent/pre-step waterfall                        agent.ts:238   ← 本插件挂接于此；triage 下若 splice 漏记，在此兜底写快照
    ├─ session.append('user/message', msg)             agent.ts:289   ← claim 到的每条都落盘
    └─ step(assembly, …)
 
@@ -76,7 +76,7 @@ turn-stopping 的语义是「模型不欠响应」，监听器 `steer()` 会让�
 
 ## 6. 验证策略
 
-- 51 条单测：24 条策略（截断、过期、提问判定、默认值与旧 `forceStop`/`cancelPatterns`/`amendPatterns` 键被忽略、锚点渲染、锚点里的转录事件号、同回合/跨回合两种锚点措辞、无 todo 只有 `progress` 的锚、多插话 `oldest-first` 渲染、`Open items` 行、取消后不复述、授权后必须回报、`wait`/`auto` 两种收尾措辞、当前回合推导、首次运行提示、插话确认 Scope）+ 26 条接线（section 注册、steer 时机、单 turn 去重、abort、自产 notice 不误判、落盘/重读/取消/久置不倒、同回合与跨回合两种渲染、`Open items` 三种形态、孤儿清扫、首次运行的渲染与标记、`PLUGIN_VERSION` 与 `package.json` 一致、同回合 splice 到达即渲染且 pre-step 不重复、同回合第二条插话不覆盖冻结基线、无 todo 快照在 `turn-stopping` 清除且不泄露到下一回合、旧 `forceStop` 配置不能 reject 或重投消息）+ 1 条 store（只删别的会话的陈旧快照）。全部不需要启动 harness。
+- 48 条单测：22 条策略（截断、过期、提问判定、默认值与旧 `forceStop`/`cancelPatterns`/`amendPatterns` 键被忽略、锚点渲染、锚点里的转录事件号、同回合/跨回合两种锚点措辞、无 todo 只有 `progress` 的锚、多插话 `oldest-first` 渲染、`Open items` 行、取消后不复述、授权后必须回报、`wait`/`auto` 两种收尾措辞、当前回合推导、插话确认 Scope）+ 25 条接线（section 注册、steer 时机、单 turn 去重、abort、自产 notice 不误判、落盘/重读/取消/久置不倒、同回合与跨回合两种渲染、`Open items` 三种形态、孤儿清扫、全新 store 首启只渲染契约且不写 `first-run.json`、同回合 splice 到达即渲染且 pre-step 不重复、同回合第二条插话不覆盖冻结基线、无 todo 快照在 `turn-stopping` 清除且不泄露到下一回合、旧 `forceStop` 配置不能 reject 或重投消息）+ 1 条 store（只删别的会话的陈旧快照）。全部不需要启动 harness。
 - 端到端手测脚本见 README「验证」；日志关键字 `task-anchor: steered a reminder`。
 - 不写「假装通过」的集成测试：真实 turn-stopping 需要模型产出，成本高且不稳定；改为日志可观察 + 单测覆盖判定。
 
@@ -131,7 +131,7 @@ turn-stopping 的语义是「模型不欠响应」，监听器 `steer()` 会让�
 
 0.4.x 曾提供实验性开关 `forceStop`（`off` / `always` / `triage`）及关键词表 `cancelPatterns` / `amendPatterns`：在 `agent/pre-step` 把已 claim 的消息 `append` 回 `next-turn` 并返回 `reject`，让回合在模型读到插话之前结束。它的代价是宿主播「任务结束」提示音、被拒回合没有 assistant 收尾语，并且会把补充、修正、追问都当作「另一件事」硬停 —— 模型根本没机会按插话性质分别处理。
 
-2026-12-16 用户决定不保留这个可选能力，v0.5.0 删除整套实现与三个配置项；旧配置里即使出现这些键，`normalizeConfig` 也直接忽略。插件现在完全纯提示：不碰 inbox、不 `reject`、不重投消息、不做关键词分类，分流全由模型在读到同回合锚后按契约处理。历史机制与 2026-11-15 的 live 证据保留在 `CHANGELOG.zh-CN.md` 的 0.4.0 段和 `docs/STATUS.zh-CN.md` 的历史证据里。
+2026-12-16 用户决定不保留这个可选能力，v0.5.0 删除整套实现与三个配置项；旧配置里即使出现这些键，`normalizeConfig` 也直接忽略。插件不搬动、删除或重投用户插话，不 `reject`、不直接结束回合、不做关键词分类，分流全由模型在读到同回合锚后按契约处理。`returnPolicy: auto` 下守卫仍通过公共 `agent.steer()` 追加一条自己的 `plugin:task-anchor` notice；这是独立于硬停的软提醒，不是对用户消息的改写。历史机制与 2026-11-15 的 live 证据保留在 `CHANGELOG.zh-CN.md` 的 0.4.0 段和 `docs/STATUS.zh-CN.md` 的历史证据里。
 
 ### 7.6 同回合插话锚：到达即写、同一步可见、软分流（2026-12-16 修订）
 
@@ -150,19 +150,27 @@ turn-stopping 的语义是「模型不欠响应」，监听器 `steer()` 会让�
 - **补充/修正要有一句可见确认，且只在同回合锚在场时使用**：契约与同回合锚都明确写：若插话是补充信息或修正，先用一句短可见回复确认（例如「已收到补充信息：…」），再就地更新受影响的项并继续；取消才重写清单去掉项；只有真正替换当前工作的独立新任务才在本回合停下、一句话说明挂起点、先回答新问题。这样「按性质分别处理」仍是模型语义判断，不需要把它压成程序可读的分类信号。契约开头另加 Scope：**只有同一步还带着同回合插话块（列出被打断的工作与插话原文的那个块）时，才可套用插话确认格式；开启新回合的普通用户消息按正常语气直接回答，不得以「已收到补充信息：…」开头**——这是对 2026-12-16 live 中模型把上一回合插话的确认格式误用到新回合正常回复的修复。Scope 不写出同回合插话块的字面标题，避免在无锚的新回合把该标题误当成已出现的锚（也是既有测试与探针的判据）。
 - **默认继续，只有明确需要打断或继续会出问题才停**：契约与同回合锚新增两类读法——① 插话与正在执行的指令重复或近乎复述：不重开任务、不结束回合，先简短告诉用户「你这条指令重复了，我继续处理当前任务。」，然后继续原任务；② 顺带提问或与当前工作无关的闲聊：先回答它，再在同一回合回到被搁置的工作，**不能仅因为问题与当前任务无关就结束回合**。另一件新任务或换了话题也默认先处理它、再在同一回合继续原任务；**只有两种情况下才主动停下当前工作：插话明确要求打断（停止、等待、取消或改目标），或者继续原工作会与新消息冲突／造成坏结果（做错对象、不安全或白费的改动、指令矛盾）**。只有这两种情况才在本回合停下、一句话说明挂起或放弃什么以及为什么、把项留到下一轮并先答新问题。原来同回合锚只有「补充/修正、取消、另一件事」三种读法，把顺带提问、与当前工作无关的闲聊都归成 separate work → stop this turn now，导致答完临时问题就停回合；现在重写为上述默认继续原则，并让契约和锚的分类一致。
 
-仍然不碰 inbox、不 reject、不重投消息；`forceStop` 及其关键词配置已整套移除（§7.5）。风险是软约束的固有代价：模型读到了提示仍可以无视——用户已明确否决把它改成结构化性质信号或 `tools/pre-execute` 强制门槛，后续若需要再单独立项讨论。
+仍然不改写 inbox 中的用户消息、不 reject、不重投；`forceStop` 及其关键词配置已整套移除（§7.5）。`returnPolicy: auto` 下唯一由插件主动追加到会话的内容是经 `agent.steer()` 发送的自身 notice，`wait` 或 `guard: false` 时不追加。风险是软约束的固有代价：模型读到了提示仍可以无视——用户已明确否决把它改成结构化性质信号或 `tools/pre-execute` 强制门槛，后续若需要再单独立项讨论。
 
 实现位置：`lib/policy.js` 的 `activeTurnOf` / `inflightText` / `completedTodoContents` / `buildAnchorText` / `buildContractText`，`lib/index.js` 的 `liveSnapshots`、到达监听、`buildSnapshot()`、`remember()`、`anchorTextFor()` 与 `turn-stopping` 的回合结算。
 
-### 7.7 首次运行提示：把开关摆到用户面前一次
+### 7.7 首次运行提示已整套移除（2026-12-16，v0.5.1）
 
-插件没有客户端界面（`inject = ['systemPrompt']`，只往 prompt 里塞文字、从 todo 日志里读状态），所以「部署后告诉用户有哪些选项」只能借模型的嘴说一次。做法：
+0.4.1 引入过一次性 `## First run` 提示：插件没有客户端界面（`inject = ['systemPrompt']`），于是首次对着某个 `storeDir` 启动时写 `<storeDir>/first-run.json`，并让模型用一段话向用户介绍会改变行为的开关，其中还包括当时的实验性 `forceStop`。
 
-- `apply()` 里查 `<storeDir>/first-run.json` 是否存在；不存在 ⇒ 本次进程算首次，立刻写标记（失败静默，下次再来）。
-- 首次时在契约段后追加 `## First run`：列出 `returnPolicy` / `onInterject` / `storeTtlDays` 的当前值与语义，要求模型用一小段话转述并问用户要不要改，且「不要在后续运行里重复这段」。版本号 `import manifest from '../package.json' with { type: 'json' }` 直接读包清单，所以改版本号时这里不会被忘记同步。
-- 标记写在 store 目录而不是别处：它天然跟着 `storeDir` 走，测试与用户都能看到；`pruneSnapshots()` 只扫 `suspended-*.json`，不会被它干扰。
+0.5.0 移除硬停后，这项提示只剩 `returnPolicy` / `onInterject` / `storeTtlDays` 的默认值播报：它们已在 README 配置表写清，且每个用户的实际值可由 profile 配置直接查看；提示却会在每个全新 store 的首次启动把一次性说明塞进 prompt、要求模型额外说一段，长期没有与它相称的收益。版本号读取本身只是为这段提示服务，不是宿主机制。
 
-为什么不做成 UI 弹窗：那要改 DSH 前端或依赖某个 client 插件，超出本仓边界；而模型转述一次正好符合「插件只提供事实、用户自己决定」的既有分工。
+用户决定在 0.5.1 整套移除：删除 `buildFirstRunText()`、`first-run.json` 常量与读写函数、`apply()` 中的首次检测，以及只为提示存在的 `package.json` manifest import 与 `version` 导出。全新 store 的第一次启动也只渲染正常契约，不向模型索要播报，不写标记或空目录；`saveSnapshot()` 第一次真正保存快照时才 `mkdirSync(..., { recursive: true })`。旧版本遗留的 `first-run.json` 不再被读取或清扫，留着无害。版本号仍只以 `package.json` 为唯一来源，供 npm 与 CHANGELOG 使用，运行时代码不再硬编码也不需要读取它。
+
+### 7.8 与 todo 的分层耦合（2026-12-16）
+
+去掉首次运行提示后，插件和 todo 的关系也需要说准确：**它不与 todo 工具或 todo 功能强绑定，但也没有完全脱离 todo。**
+
+- **同回合到达锚不依赖 todo**：快照始终保存 `progress` 与 `interjections`，`items` 可以为空。模型一条 todo 都没写时，被插话的当步仍能渲染 `## Interjection during this turn`，这是 0.5.0 的核心修复，不需要调用 todo 工具，也不要求 host 暴露额外接口。
+- **跨回合挂起与收尾守卫仍依赖开放 todo**：`progress`-only 快照只覆盖当回合，`turn-stopping` 时即清除；只有含仍开放 `items` 的快照才在下一回合渲染 `## Suspended work`。`Open items:` 与 `turn-stopping` 的默认 `steer` 提醒同样从 session log 最近的 `todo/write` 事件派生；没有近期开放 todo，就不会有这两者。
+- **读取的是宿主日志事件，不是 todo 面板，也不拦截 todo 工具**：代码只读 `session.snapshotEvents()` 里的 `todo/write`（以及会话事件里的可见进度文本），不注册 todo 工具、不写清单、不改变状态。契约文字仍要求模型在收到改变计划的插话时如实维护清单，因为这份清单是跨回合“还欠什么”的唯一权威记录。
+
+保留这个半耦合是有意的取舍：同回合锚必须对“不写 todo 的会话”也有效，否则会退回旧机制失效的第一条原因；跨回合若另建一份插件自己的任务账本，就要与用户可见 todo 面板及 `todo/write` 同步、裁决冲突和清理，增加第二套状态与漂移面。现状把“当步不丢锚”做成独立能力，把“跨回合仍欠着”交给宿主已有的 todo 日志。若未来要把跨回合挂起、`Open items` 与收尾守卫也彻底解耦，应单独立项设计可持续的工作状态来源与退役规则，不应把这当成已兑现的特性。
 
 ## 8. 一次真实的静默失败（0.2.2-rc.3）
 守卫上线后在真实插话里没有 steer，日志里也没有 `steered a reminder`。根因不是事件名，而是插件读了 `agent.session.events`：

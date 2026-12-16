@@ -11,7 +11,8 @@ import test, { after } from 'node:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply, version } from '../lib/index.js'
+import { apply } from '../lib/index.js'
+import { buildContractText } from '../lib/policy.js'
 import { snapshotFileName } from '../lib/store.js'
 
 // The default store is `DSH_HOME/task-anchor`; these tests run the real
@@ -464,9 +465,9 @@ test('after the turn ends the same snapshot renders as suspended work', async ()
 })
 
 /**
- * Only the plugin's snapshot files. The store directory also holds
- * `first-run.json` (the one-shot options note), which is not a snapshot and
- * must not make "no suspension was left behind" look false.
+ * Only the plugin's snapshot files. A legacy `first-run.json` from an older
+ * version is not a snapshot and must not make "no suspension was left behind"
+ * look false.
  * @param dir - the store directory.
  * @returns the snapshot file names.
  */
@@ -477,30 +478,13 @@ function snapshots(dir) {
     return []
   }
 }
-test('first run states the switches once and leaves a marker', () => {
-  const dir = join(scratch, 'first-run')
-  const first = fakeCtx()
-  apply(first.ctx, { storeDir: dir })
-  const body = sectionText(first.sections[0], undefined)
-  assert.match(body, /## First run/)
-  assert.match(body, /returnPolicy: auto/)
-  assert.match(body, /onInterject: triage/)
-  assert.match(body, /storeTtlDays: 7/)
-  assert.doesNotMatch(body, /forceStop/)
-  assert.match(body, /cordis\.patch\.yml/)
-  assert.equal(existsSync(join(dir, 'first-run.json')), true)
-
-  // The next process against the same store must not repeat the note.
-  const second = fakeCtx()
-  apply(second.ctx, { storeDir: dir })
-  const later = sectionText(second.sections[0], undefined)
-  assert.doesNotMatch(later, /## First run/)
-  assert.match(later, /Mid-turn user messages/)
-})
-
-test('the first-run note takes its version from package.json', () => {
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, version)
+test('a fresh start renders only the contract and creates no store directory', () => {
+  const dir = join(scratch, 'fresh-start')
+  const { ctx, sections } = fakeCtx()
+  apply(ctx, { storeDir: dir })
+  const body = sectionText(sections[0], undefined)
+  assert.equal(body, buildContractText())
+  assert.equal(existsSync(dir), false)
 })
 
 test('an arrival splice renders the same-turn anchor before pre-step runs', async () => {

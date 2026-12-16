@@ -9,11 +9,11 @@ A DSH plugin repository. Scope: make the model decide how a mid-turn user messag
 - Plugin id = `export const name` in `lib/index.js` = `task-anchor`; package name = `dsh-task-anchor`. In `cordis.patch.yml`, `id` and `name` must equal those two values respectively.
 - A notice injected for the model may only use the plugin's own source kind `plugin:task-anchor`. Encoding it as `{kind:'plugin', plugin:'task-anchor'}` is written to the log but cannot be read back; restoring the session then throws `SessionFormatError`.
 - Zero-dependency ESM (Node >= 22.15). Do not import DSH internal packages: they do not resolve at runtime, and the plugin must run directly under plain Node for `node --check` and the tests.
-- There is exactly one source of version truth: `package.json`. `lib/index.js` reads it via `import manifest from '../package.json' with { type: 'json' }`. Never hard-code a version string in code again; the first-run note stays consistent through this single read.
+- There is exactly one source of version truth: `package.json`, for npm metadata, tags and the CHANGELOG. Runtime code does not read or hard-code a package version string; do not reintroduce a `package.json` import or version export for prompt text.
 
 ## Commands
 
-- Tests: `node --test` — 51 tests, pure fake ctx, no DSH boot.
+- Tests: `node --test` — 48 tests, pure fake ctx, no DSH boot.
 - Syntax: `node --check lib/index.js; node --check lib/policy.js; node --check lib/store.js`
 
 ## How it takes effect

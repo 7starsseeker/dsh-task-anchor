@@ -2,6 +2,15 @@
 
 只记**两次公开发布之间**的净变化。开发过程中没发布过的中间版本不列。
 
+## 0.5.1 — 2026-12-16
+
+**移除——首次运行提示**
+
+- 删除一次性的 `## First run` 提示段、`first-run.json` 标记及其读写函数，以及 `apply()` 中的首次检测。全新 store 的第一次启动现在只渲染正常契约，不要求模型播报，也不写标记或空目录；store 目录由第一次真正保存快照时按需创建。
+- 删除 `buildFirstRunText()`，以及只为该提示存在的 `package.json` manifest import 与 `version` 导出。`package.json` 仍是 npm 与 CHANGELOG 的唯一版本来源；运行时代码既不读取也不硬编码它。旧版本遗留的 `first-run.json` 会被忽略，不再读取或清扫。
+- **测试**：由 51 条降为 48 条（`node --test`）：删除两条提示文案策略测试、两条首次运行接线测试（含旧运行时版本一致性检查），新增一条接线测试断言全新 store 只渲染正常契约且不创建 store 目录。目前由离线单测验证，尚未在 DSH 下 live 运行。配置键无变更。
+- **文档校正**：契约原样约 6.2K 字符且每请求常驻，实际 token 随分词器变化；早期发布说明里的“约 320 tokens/请求”偏低。README、`docs/STATUS.zh-CN.md` 与 `cordis.patch.yml` 注释的体积说明已同步。0.5.0 的措辞也收紧为：插件不改写或重投消息，但不是零写入——会落快照，也可通过 `agent.steer()` 追加自身提醒。
+
 ## 0.5.0 — 2026-12-16
 
 **同一步可见的插话锚**
@@ -22,7 +31,7 @@
 - 契约与锚补上仲裁规则：后到的冲突指令覆盖较早的指令；修正或约束更新目标项；独立请求不会因新消息到达而被丢掉；取消会连带丢弃依赖它的过期工作；处理完所有仍有效的请求后，除非最新指令已停止或替换原任务，否则恢复被搁置的工作。
 - 单条插话沿用 `Message that interrupted it: "…" (session event #seq)`；多条渲染为 `Messages that interrupted it, oldest first:`，每条一行并带各自事件号。
 
-**移除——硬停**：实验性开关 `forceStop`（`off` / `always` / `triage`）及其关键词表 `cancelPatterns` / `amendPatterns` 已整套删除。在模型读到插话前就硬停回合，等于插件替用户做决定，还会把补充或修正变成被打断的回合，因此不保留为可选功能。旧配置键仍可传入但会被忽略。机制保持纯提示文本：不做插话性质的结构化分类，也不上 `tools/pre-execute` 强制门槛。既有键的默认值不变（`onInterject: triage`、`returnPolicy: auto`），未新增配置键。
+**移除——硬停**：实验性开关 `forceStop`（`off` / `always` / `triage`）及其关键词表 `cancelPatterns` / `amendPatterns` 已整套删除。在模型读到插话前就硬停回合，等于插件替用户做决定，还会把补充或修正变成被打断的回合，因此不保留为可选功能。旧配置键仍可传入但会被忽略。插件不再改写或重投用户消息：不做插话性质的结构化分类，也不上 `tools/pre-execute` 强制门槛；`returnPolicy: auto` 下守卫只通过 `agent.steer()` 追加自身提示。既有键的默认值不变（`onInterject: triage`、`returnPolicy: auto`），未新增配置键。
 
 **测试**：51 条（`node --test`），覆盖同回合 splice 锚、无 todo 快照的回合结算、多条插话有序历史，以及旧 `forceStop` 配置被忽略。离线探针验证 splice 路径、无 todo 快照、回合边界结算与多条插话有序历史；真实 DSH 会话验证同回合锚与多插话有序列表。
 

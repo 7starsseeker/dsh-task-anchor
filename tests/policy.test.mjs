@@ -9,7 +9,6 @@ import {
   assistantText,
   buildAnchorText,
   buildContractText,
-  buildFirstRunText,
   buildNoticeText,
   currentTurnOf,
   detectInterjection,
@@ -251,28 +250,6 @@ test('wait mode asks the model to stop; auto mode asks it to resume', () => {
 
   // No options = the default profile (auto).
   assert.match(buildContractText(), /### Resuming suspended work/)
-})
-
-test('the first-run note names the switches and their current values', () => {
-  const text = buildFirstRunText({
-    version: '9.9.9',
-    returnPolicy: 'wait',
-    onInterject: 'off',
-    storeTtlDays: 3,
-  })
-  assert.match(text, /^## First run/)
-  assert.match(text, /task-anchor v9\.9\.9/)
-  assert.match(text, /returnPolicy: wait/)
-  assert.match(text, /onInterject: off/)
-  assert.match(text, /storeTtlDays: 3/)
-  assert.doesNotMatch(text, /forceStop/)
-  assert.match(text, /cordis\.patch\.yml/)
-  assert.match(text, /[Aa]sk whether the user wants to change/)
-  assert.match(text, /Do not repeat this note on later runs/)
-})
-
-test('the first-run note works without a version', () => {
-  assert.match(buildFirstRunText({}), /`task-anchor` against this store/)
 })
 
 test('an anchor can describe work in flight without any todo', () => {
